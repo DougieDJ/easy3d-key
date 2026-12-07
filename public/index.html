@@ -1,0 +1,626 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Easy3D Key</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "/vendor/three/build/three.module.js",
+    "three/addons/": "/vendor/three/examples/jsm/",
+    "three-mesh-bvh": "/vendor/three-mesh-bvh/build/index.module.js",
+    "three-bvh-csg": "/vendor/three-bvh-csg/build/index.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div id="app">
+  <header id="top">
+    <div class="brand">Easy3D Key</div>
+    <button id="btnOpen" class="btn">Open file…</button>
+    <button id="btnRepair" class="btn" disabled title="Close holes, join seams and fix flipped faces so the model is a watertight solid (needed for cutting with keys and for logos)">Repair model</button>
+    <button id="btnSplit" class="btn" hidden title="This model is made of several separate objects that don’t touch. Split them into parts in one go: each becomes its own part (own colour, own STL in the export ZIP), and you can still cut them with keys afterwards.">Split into parts</button>
+    <input id="fileInput" type="file" hidden multiple
+      accept=".stl,.3mf,.amf,.ply,.step,.stp,.iges,.igs,.dxf,.dwg,.fbx,.obj,.blend,.usd,.usdc,.usda,.usdz,.gltf,.glb,.wrl,.wrz,.dae">
+    <span id="fileName" class="muted">No file loaded – drop one anywhere</span>
+    <span class="spacer"></span>
+    <label class="chk"><input type="checkbox" id="optSmooth"> Smooth shading</label>
+    <label class="chk"><input type="checkbox" id="optPreview"> Preview final result</label>
+    <button id="btnExport" class="btn primary" disabled>Export STL</button>
+  </header>
+
+  <aside id="left">
+    <section class="panel" id="pModel">
+      <h3>Model</h3>
+      <div class="kv"><span>Triangles</span><b id="infoTris">–</b></div>
+      <div class="kv"><span>Volume</span><b id="infoVol">–</b></div>
+      <div class="kv"><span>Mesh check</span><b id="infoMesh">–</b></div>
+      <div class="kv"><span>Final size (incl. raised logos)</span><b id="infoFinal">–</b></div>
+    </section>
+
+    <section class="panel" id="pParts" hidden>
+      <h3>Move <span id="partMoveName"></span> <span class="hint">pick the part in the Parts list, top right</span></h3>
+      <div class="sub">Centre of the part (mm)</div>
+      <div class="row3">
+        <label>X <input type="number" id="partX" step="0.5"></label>
+        <label>Y <input type="number" id="partY" step="0.5"></label>
+        <label>Z <input type="number" id="partZ" step="0.5"></label>
+      </div>
+      <div class="row wrap">
+        <button class="btn sm" id="partAlign" title="Move the selected part sideways (X and Y) so its centre sits in the middle of all the other parts. Height is left alone.">Line up with the others</button>
+        <button class="btn sm" id="partUndo">Undo move</button>
+      </div>
+    </section>
+
+    <section class="panel" id="pSize">
+      <h3>Size <span class="hint">mm</span></h3>
+      <div class="row3">
+        <label>X <input type="number" id="dimX" step="any" min="0"></label>
+        <label>Y <input type="number" id="dimY" step="any" min="0"></label>
+        <label>Z <input type="number" id="dimZ" step="any" min="0"></label>
+      </div>
+      <div class="row">
+        <label class="chk"><input type="checkbox" id="lockProp" checked> Keep proportions</label>
+      </div>
+      <div class="row">
+        <label>File units
+          <select id="units">
+            <option value="mm">millimetres</option>
+            <option value="cm">centimetres</option>
+            <option value="m">metres</option>
+            <option value="in">inches</option>
+          </select>
+        </label>
+      </div>
+      <div class="row wrap">
+        <button class="btn sm" data-rot="x">Rotate X 90°</button>
+        <button class="btn sm" data-rot="y">Rotate Y 90°</button>
+        <button class="btn sm" data-rot="z">Rotate Z 90°</button>
+        <button class="btn sm" id="btnYup" title="For files made Y-up (many game/animation formats)">Y-up → Z-up</button>
+        <button class="btn sm" id="btnBed" title="Centre on X/Y and sit on the bed">Centre on bed</button>
+      </div>
+      <div class="measure">
+        <div class="row wrap">
+          <button class="btn sm" id="btnMeasure" title="Click points along the model, e.g. foot, knee, hip, head. Their lengths add up to one total that you can scale to the size you want.">Measure along the model</button>
+          <button class="btn sm" id="mClear" hidden>Clear points</button>
+        </div>
+        <div id="mBody" hidden>
+          <p class="hint small">Click points on the model in order (foot, knee, hip, head…). Drag a dot to adjust it. The pieces add up to one total.</p>
+          <label class="chk"><input type="checkbox" id="mMid"> Aim for the middle of the part, not its skin</label>
+          <ul id="mList"></ul>
+          <div class="kv"><span>Total length of the pieces</span><b id="mTotal">–</b></div>
+          <div class="row">
+            <label>Make that total (mm) <input type="number" id="mTarget" value="180" step="any" min="0.1"></label>
+            <button class="btn sm primary" id="mApply">Scale model</button>
+          </div>
+          <div class="hint small" id="mResult"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="pCrop">
+      <div class="tabs" id="cutTabs">
+        <button data-tab="crop" class="on">Crop</button>
+        <button data-tab="keys">Cut with keys</button>
+        <button data-tab="planes">Planes</button>
+        <button data-tab="weapons">Weapons</button>
+        <button data-tab="hardware">Dowels &amp; nuts</button>
+        <button data-tab="print">Printable check</button>
+      </div>
+
+      <div id="tabCrop">
+        <p class="hint small" style="margin:0 0 8px">Cut off a base, head, etc. and throw it away.</p>
+      <div class="crop" data-axis="z">
+        <div class="crophead"><b>Z</b> <span class="hint">bottom / top</span>
+          <input type="number" class="cmin" step="any"><input type="number" class="cmax" step="any"></div>
+        <input type="range" class="rmin"><input type="range" class="rmax">
+      </div>
+      <div class="crop" data-axis="x">
+        <div class="crophead"><b>X</b> <span class="hint">left / right</span>
+          <input type="number" class="cmin" step="any"><input type="number" class="cmax" step="any"></div>
+        <input type="range" class="rmin"><input type="range" class="rmax">
+      </div>
+      <div class="crop" data-axis="y">
+        <div class="crophead"><b>Y</b> <span class="hint">front / back</span>
+          <input type="number" class="cmin" step="any"><input type="number" class="cmax" step="any"></div>
+        <input type="range" class="rmin"><input type="range" class="rmax">
+      </div>
+      <div class="kv"><span>After crop</span><b id="cropInfo">–</b></div>
+      <div class="row wrap">
+        <button class="btn sm primary" id="btnCropApply" disabled>Apply crop</button>
+        <button class="btn sm" id="btnCropReset">Reset</button>
+        <button class="btn sm" id="btnCropUndo" disabled>Undo crop</button>
+      </div>
+      <p class="hint small" style="margin-top:8px">Drag the sliders: the part that will be removed disappears in the views. Applying closes the cut so the model stays solid. Need a different angle? Rotate the model first.</p>
+      </div>
+
+      <div id="tabPlanes" hidden>
+        <p class="hint small" style="margin:0 0 8px">Each plane is one cut, at its own height and angle, with its own keys. Click a plane to work on it; open it (▸) to see its keys, pick one to highlight it, or × to delete it. The cut button at the bottom cuts with all the planes in one go.</p>
+        <div class="sub" style="margin-top:0">Planes</div>
+        <ul id="planeList"></ul>
+        <div class="row wrap">
+          <button class="btn sm primary" id="pAdd" title="Add a second (third…) plane at its own height and angle, with its own keys. The cut then runs plane by plane, each one on the pieces the one before left.">Add another plane</button>
+          <button class="btn sm" id="pAddLimb" title="Add a new plane and put it across the limb or rib you click on, at that limb's own angle">Add plane across a limb: click</button>
+        </div>
+        <p class="hint small" style="margin:6px 0 0">Curved things like ribs sit at different heights, so one flat plane can't reach them all. Give each one its own plane.</p>
+        <div class="sub">Plane <b id="pName">1</b>: position and angle</div>
+        <div class="row seg" id="kAxis">
+          <button data-axis="z" class="on">Height (Z)</button>
+          <button data-axis="x">Left–right (X)</button>
+          <button data-axis="y">Front–back (Y)</button>
+        </div>
+        <div class="nudge"><span class="nl" id="kPosLabel">Position (mm)</span><button class="btn sm nb" data-n="pos" data-d="-1" title="Hold to keep moving">−</button><input type="number" id="kPos" step="any"><button class="btn sm nb" data-n="pos" data-d="1" title="Hold to keep moving">+</button></div>
+        <input type="range" id="kPosR">
+        <div class="nudge"><span class="nl" id="kTALabel">Tilt (°)</span><button class="btn sm nb" data-n="tp" data-d="-1" title="Hold to keep moving">−</button><input type="number" id="kTA" step="1" min="-75" max="75" value="0"><button class="btn sm nb" data-n="tp" data-d="1" title="Hold to keep moving">+</button></div>
+        <div class="nudge"><span class="nl" id="kTBLabel">Tilt (°)</span><button class="btn sm nb" data-n="tq" data-d="-1" title="Hold to keep moving">−</button><input type="number" id="kTB" step="1" min="-75" max="75" value="0"><button class="btn sm nb" data-n="tq" data-d="1" title="Hold to keep moving">+</button></div>
+        <div class="row seg qStep" title="How far each − / + press moves the plane">
+          <button data-s="fine">Fine <small>0.2 mm · 0.5°</small></button>
+          <button data-s="normal" class="on">Normal <small>1 mm · 2°</small></button>
+          <button data-s="coarse">Coarse <small>5 mm · 10°</small></button>
+        </div>
+        <div class="row wrap">
+          <button class="btn sm" id="kPick" title="Click on an arm, leg, tail… to put the plane across it at its own angle">Move this plane across a limb: click</button>
+          <button class="btn sm" id="kTiltReset">Reset tilt</button>
+        </div>
+        <div class="kv" style="margin-top:6px"><span>Plane direction</span><b id="kNormal">–</b></div>
+        <div class="kv"><span>Pieces cut</span><b id="kPieces">–</b></div>
+      </div>
+
+      <div id="tabWeapons" hidden>
+        <p class="hint small" style="margin:0 0 8px">For figures that hold a weapon (sword, spear, axe, staff…). The weapon comes out of the hands as its own part, and a perfectly round hole is left through the fist(s) for it to slide back in; the weapon gets a smooth round pin to match. Only some models need this, so it has its own tab. The weapon pieces are kept in the <b>Parts</b> box (top right), hidden, and are in the export ZIP with the figure. Set the model to its real size first.</p>
+        <div class="sub" style="margin-top:0">1 · Mark the grip</div>
+        <p class="hint small" style="margin:0 0 6px">Click the weapon's handle just <b>above</b> the fist, then just <b>below</b> it. Held in two hands? Click above the upper hand and below the lower one. The pink line is the hole: it should run through the middle of the hand(s). <span style="color:#3ddc84">A</span> is green, <span style="color:#ff9f1c">B</span> is orange.</p>
+        <div class="row wrap">
+          <button class="btn sm primary" id="wPickA">Click end A</button>
+          <button class="btn sm primary" id="wPickB">Click end B</button>
+          <button class="btn sm" id="wSwap" title="Swap the two ends">Swap</button>
+          <button class="btn sm" id="wClear">Clear</button>
+        </div>
+        <div class="row3">
+          <label>A: x <input type="number" id="wAx" step="0.1"></label>
+          <label>y <input type="number" id="wAy" step="0.1"></label>
+          <label>z <input type="number" id="wAz" step="0.1"></label>
+        </div>
+        <div class="row3">
+          <label>B: x <input type="number" id="wBx" step="0.1"></label>
+          <label>y <input type="number" id="wBy" step="0.1"></label>
+          <label>z <input type="number" id="wBz" step="0.1"></label>
+        </div>
+        <div class="sub">2 · The hole</div>
+        <div class="row2">
+          <label title="The round hole bored through the hand(s), in mm. Set automatically from the shaft you click; change it if you want a thicker or thinner handle.">Hole diameter (mm) <input type="number" id="wDia" step="0.1" min="1" value="8"></label>
+          <label title="The weapon's pin is this much thinner than the hole, so it slides in and out (0.2 to 0.4 works for most printers).">Pin looser by (mm) <input type="number" id="wFit" step="0.05" min="0" value="0.3"></label>
+        </div>
+        <div class="row">
+          <label title="Leave empty first. If the weapon is still joined to the hand after the cut (a guard resting on the fist, say), fill this in: a thin gap this wide is cut around each end of the line (the yellow discs), which frees the weapon. Try about 3 times the hole diameter, and look at the yellow discs first: whatever they cross gets a thin cut.">Cut-free width (mm, optional) <input type="number" id="wFree" step="0.5" min="0" placeholder="off"></label>
+        </div>
+        <div class="row wrap">
+          <button class="btn sm" id="wSpot" title="If the weapon also touches the figure somewhere else (a blade resting on a leg, a tip on the base), click the spot where they touch: a small ball is cut there to part them.">Cut apart where it touches: click</button>
+          <label style="flex:0 0 96px" title="Size of the ball cut at each spot (mm across the radius)">ball (mm) <input type="number" id="wSpotR" step="0.25" min="0.5" value="1.5"></label>
+        </div>
+        <div class="row wrap" id="wSpotList"></div>
+        <div class="kv" style="margin-top:6px"><span>The hole</span><b id="wLen">–</b></div>
+        <div class="sub">3 · The weapon</div>
+        <div class="row">
+          <label title="A spear or staff slides through the hand in one piece. A sword has a guard on one side of the fist and a pommel on the other, so it has to come out in two pieces that join inside the hand.">It comes out as
+            <select id="wMode">
+              <option value="one">One piece that slides through the hand (spear, staff)</option>
+              <option value="two">Two pieces that lock inside the hand with a twist (sword, axe: big at both ends)</option>
+            </select>
+          </label>
+        </div>
+        <div class="row" id="wLockRow" hidden>
+          <label title="Where inside the hole the two pieces meet, as a percentage of the way from A to B. In the middle of the hand is best.">Where the pieces meet (% from A) <input type="number" id="wLock" step="5" min="15" max="85" value="50"></label>
+        </div>
+        <div class="row wrap" style="margin-top:10px">
+          <button class="btn sm primary" id="wTake" disabled>Take the weapon out</button>
+          <button class="btn sm" id="wUndo" disabled>Undo</button>
+        </div>
+        <p class="hint small" style="margin-top:8px">The cut bores the round hole, finds the weapon pieces that are free of the figure, and adds the pin (and the twist-lock) to them. If the weapon is still joined to the figure somewhere else (a blade resting on a leg, a tip touching the base), you will be told which end; look for where they touch, press <b>Cut apart where it touches</b> and click that spot (a small yellow ball is cut there; make it big enough to cover the contact). Held in two hands, or with a pommel and a guard? Choose the two-piece option. Several weapons? Do them one after another.</p>
+      </div>
+
+      <div id="tabHardware" hidden>
+        <p class="hint small" style="margin:0 0 8px">Holes for your own hardware. A <b>dowel hole</b> stands the model on a wooden rod. A <b>nut</b> sits inside the model so you can screw in a bolt or a hook and hang it from the ceiling. The gap around each one is added for you. Set the model to its real size first: the sizes here are real millimetres.</p>
+        <div class="row wrap">
+          <button class="btn sm primary" id="hwAddDowel" title="Then click the model where the rod goes in (the bottom of a foot, say)">+ Dowel hole: click the model</button>
+          <button class="btn sm primary" id="hwAddNut" title="Then click the model where the bolt goes in (the top of the head, say)">+ Nut: click the model</button>
+        </div>
+        <ul id="hwList"></ul>
+        <div id="hwProps" hidden>
+          <div id="hwDowelRows">
+            <div class="row2">
+              <label>Rod size
+                <select id="hwDSel"></select>
+              </label>
+              <label title="The rod you will use, in mm across. Pick a size or type your own.">Rod across (mm) <input type="number" id="hwD" step="0.5" min="1" max="60"></label>
+            </div>
+            <div class="row2">
+              <label title="Space left all round the rod, so it slides in (and there is room for glue). 1 mm is easy to fit, 0.5 mm is snug, 0.2 mm is tight.">Gap all round (mm) <input type="number" id="hwDGap" step="0.1" min="0" max="5"></label>
+              <label title="How far the hole goes into the model, from where you clicked">Hole depth (mm) <input type="number" id="hwDepth" step="1" min="1"></label>
+            </div>
+            <div class="row wrap">
+              <label class="chk"><input type="checkbox" id="hwThrough"> all the way through the model</label>
+            </div>
+          </div>
+          <div id="hwNutRows">
+            <div class="row2">
+              <label>Nut size
+                <select id="hwNut"></select>
+              </label>
+              <label title="Space left all round the nut so it goes in. 0.2 mm is snug for most printers, 0.3 to 0.4 if your printer prints holes small.">Gap all round (mm) <input type="number" id="hwNGap" step="0.05" min="0" max="2"></label>
+            </div>
+            <div class="row2">
+              <label title="How far under the surface the nut sits (from where you clicked to the top of the nut). More is stronger.">Nut depth (mm) <input type="number" id="hwNDepth" step="0.5" min="0"></label>
+              <label title="Straight in: a hex well from the surface; the nut drops in from where you clicked. From the side: a slot from the side of the model; the nut slides in, then the slot piece slides back in and is glued, so the bolt pulls the nut against solid material (best for hanging).">The nut goes in
+                <select id="hwInsert">
+                  <option value="side">From the side (slot)</option>
+                  <option value="straight">Straight in from the top</option>
+                </select>
+              </label>
+            </div>
+            <div id="hwSideRows">
+              <div class="row2">
+                <label title="Which side of the model the slot opens to. The shortest way out is picked for you.">Slot opens to
+                  <select id="hwSide"></select>
+                </label>
+                <label class="chk" style="align-self:end" title="The bit of model cut out by the slot comes back as its own part (minus room for the nut). Slide the nut in, slide this piece in after it, glue it and the outside looks whole again."><input type="checkbox" id="hwPlug"> keep the slot piece to glue back</label>
+              </div>
+            </div>
+            <div class="row2">
+              <label title="A round hole for the bolt (or hook) to reach the nut.">Bolt hole
+                <select id="hwBolt">
+                  <option value="in">From the surface into the nut</option>
+                  <option value="through">All the way through the model</option>
+                  <option value="none">None (just the nut)</option>
+                </select>
+              </label>
+              <label id="hwPastLbl" title="How far the bolt hole carries on past the nut, so a longer bolt still fits">Past the nut (mm) <input type="number" id="hwPast" step="1" min="0"></label>
+            </div>
+          </div>
+          <div class="row">
+            <label>Direction
+              <select id="hwDir">
+                <option value="+z">Goes in upwards (from below)</option>
+                <option value="-z">Goes in downwards (from above)</option>
+                <option value="+x">Goes in from the left</option>
+                <option value="-x">Goes in from the right</option>
+                <option value="+y">Goes in from the front</option>
+                <option value="-y">Goes in from the back</option>
+                <option value="normal">Straight into the surface where you clicked</option>
+              </select>
+            </label>
+          </div>
+          <div class="row3">
+            <label>x <input type="number" id="hwPx" step="0.5"></label>
+            <label>y <input type="number" id="hwPy" step="0.5"></label>
+            <label>z <input type="number" id="hwPz" step="0.5"></label>
+          </div>
+          <div class="row wrap">
+            <button class="btn sm" id="hwMove" title="Click the model again to move this hole there">Move: click the model</button>
+            <button class="btn sm" id="hwCentre" title="Slide the hole sideways so it runs through the middle of that bit of the model">Centre it</button>
+            <button class="btn sm danger" id="hwDel">Delete</button>
+          </div>
+          <div class="kv" style="margin-top:6px"><span>Hole</span><b id="hwSize">–</b></div>
+          <div class="kv"><span>Thinnest wall around it</span><b id="hwWall">–</b></div>
+          <div class="row wrap" id="hwFitRow" hidden><button class="btn sm" id="hwFit"></button></div>
+        </div>
+        <div class="row wrap" style="margin-top:10px">
+          <button class="btn sm primary" id="hwCut" disabled>Cut the holes</button>
+          <button class="btn sm" id="hwUndo" disabled>Undo</button>
+        </div>
+        <p class="hint small" style="margin-top:8px">Pink = what gets cut away, green = the slot piece you glue back. Each hole is cut into every part it reaches. Slot pieces are added as their own parts (top right) and go in the export ZIP. Hanging something heavy? Slide the nut in from the side, so the bolt pulls it against the model, not out of its hole.</p>
+      </div>
+
+      <div id="tabKeys" hidden>
+        <p class="hint small" style="margin:0 0 8px">The model turns see-through so you can place each key exactly. Keys belong to the selected plane: tap a plane to switch. Add new planes in the <b>Planes</b> tab.</p>
+        <div class="row wrap" id="planeChips"></div>
+        <details class="fold" id="planeQuick" open>
+          <summary>Move this plane <span class="hint" id="pqSum"></span></summary>
+          <div class="nudge"><span class="nl" id="qPosLabel">Position (mm)</span><button class="btn sm nb" data-n="pos" data-d="-1" title="Hold to keep moving">−</button><input type="number" id="qPos" step="any"><button class="btn sm nb" data-n="pos" data-d="1" title="Hold to keep moving">+</button></div>
+          <input type="range" id="qPosR">
+          <div class="nudge"><span class="nl" id="qTALabel">Tilt (°)</span><button class="btn sm nb" data-n="tp" data-d="-1" title="Hold to keep moving">−</button><input type="number" id="qTA" step="1" min="-75" max="75" value="0"><button class="btn sm nb" data-n="tp" data-d="1" title="Hold to keep moving">+</button></div>
+          <div class="nudge"><span class="nl" id="qTBLabel">Tilt (°)</span><button class="btn sm nb" data-n="tq" data-d="-1" title="Hold to keep moving">−</button><input type="number" id="qTB" step="1" min="-75" max="75" value="0"><button class="btn sm nb" data-n="tq" data-d="1" title="Hold to keep moving">+</button></div>
+          <div class="row seg qStep" title="How far each − / + press moves the plane">
+            <button data-s="fine">Fine <small>0.2 mm · 0.5°</small></button>
+            <button data-s="normal" class="on">Normal <small>1 mm · 2°</small></button>
+            <button data-s="coarse">Coarse <small>5 mm · 10°</small></button>
+          </div>
+          <div class="row wrap"><button class="btn sm" data-tilt-reset>Reset tilt</button></div>
+        </details>
+        <div class="sub">Keys on this plane <span class="hint small" style="text-transform:none">· click a key to edit it, × to delete, Delete key works too</span></div>
+        <div class="row wrap">
+          <button class="btn sm primary" id="kAdd">+ Add key</button>
+          <button class="btn sm" id="kAuto" title="Put keys back in every piece of the cut, in its roomiest spot">Auto-place</button>
+          <label class="chk" title="Keys per piece when auto-placing"><span style="color:var(--muted)">per piece</span>
+            <input type="number" id="kPer" min="1" max="4" value="1" style="width:46px"></label>
+        </div>
+        <ul id="keyList"></ul>
+        <div id="keyProps" hidden>
+          <div class="row2" id="kSizeRow">
+            <label><span id="kWidthTxt">Width (mm)</span> <input type="number" id="kWidth" step="0.5" min="2"></label>
+            <label id="kLengthLbl">Length (mm) <input type="number" id="kLength" step="0.5" min="2"></label>
+          </div>
+          <div class="row2" id="kDepthRow">
+            <label><span id="kDepthTxt">Depth (mm)</span> <input type="number" id="kDepth" step="0.5" min="0.5"></label>
+            <label><span id="kSideTxt">Key on</span>
+              <select id="kSide"><option value="lower">lower part</option><option value="upper">upper part</option></select>
+            </label>
+          </div>
+          <div class="row2">
+            <label><span id="kULabel">X</span> (mm) <input type="number" id="kU" step="0.5"></label>
+            <label><span id="kVLabel">Y</span> (mm) <input type="number" id="kV" step="0.5"></label>
+          </div>
+          <div class="row wrap">
+            <button class="btn sm" id="kSizeAll" title="Copy this key’s shape, size and settings to every key">Make all keys like this one</button>
+            <button class="btn sm danger" id="kDel">Delete key</button>
+          </div>
+          <p class="hint small" style="margin-top:6px">Drag the key in the 3D view, or click on the blue plane to move it there.</p>
+        </div>
+
+        <details class="fold" id="fitBox" open>
+        <summary>Key shape &amp; fit <span class="hint">for <b id="kFitFor">new keys</b></span></summary>
+        <div class="row wrap">
+          <label class="chk" title="Tick this to change every key at once. Untick it to shape the selected key on its own."><input type="checkbox" id="kTogether"> change all keys together</label>
+        </div>
+        <div class="row">
+          <label>Key shape
+            <select id="kStyle">
+              <option value="cone">Cone: follows the outline, flat stub (drops straight in)</option>
+              <option value="peg">Tapered peg (drops straight in)</option>
+              <option value="dovetail">Dovetail (slides in from the side, e.g. wheels)</option>
+              <option value="plug">Plug &amp; socket: whole outline, straight then cone (neck into shoulder, ankle into shoe)</option>
+              <option value="rod">Rod: a plain round pin, or just a hole for your own rod (keeps parts lined up, can still turn)</option>
+              <option value="flat">Flat cut: no key at all (glue on later, or mix with other materials)</option>
+            </select>
+          </label>
+        </div>
+        <div id="rodRows" hidden>
+          <p class="hint small" style="margin:0 0 6px">A round pin with a slightly chamfered tip: it only lines the parts up, so you can still turn or slide them. Set the diameter and the length (depth) of the pin above, and drag it where you want it.</p>
+          <div class="row">
+            <label title="Pin: a printed pin sticks out of one part into a hole in the other. Hole in both: nothing is printed, both parts get a hole and you add your own rod (steel axle, filament, dowel). Hole in one part: only one part gets a hole, e.g. a wheel.">The rod is
+              <select id="kRodMode">
+                <option value="pin">A printed pin on one part, a hole in the other</option>
+                <option value="hole2">A hole in both parts (you add the rod later)</option>
+                <option value="hole1">A hole in one part only</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div id="flatRows" hidden>
+          <p class="hint small" style="margin:0">A clean flat cut with no key and no socket: the parts just sit flat against each other. Use it when you will glue them, or want to take the part on and off for measuring, or only 3D print one portion. Every piece the plane crosses gets cut.</p>
+        </div>
+        <div id="plugRows" hidden>
+          <p class="hint small" style="margin:0 0 6px">The plug follows the whole outline of the piece, pulled in by the skin below. It slides straight in, then narrows to a cone so it locks. It stays on the part chosen in <b>Key on</b>; the other part gets the pocket and keeps a collar of skin around it. Use it where that part has thick material around the joint (a shoulder or a shoe), not for a thin shell.</p>
+          <div class="row2">
+            <label title="How much of the depth is straight, so the plug slides in. The rest narrows to the tip.">Straight part (% of depth) <input type="number" id="kPStraight" step="5" min="10" max="100" value="50"></label>
+            <label title="How wide the flat tip is, as a percentage of the plug. Never a point: points print badly.">Flat tip (% of plug) <input type="number" id="kPTip" step="5" min="10" max="90" value="40"></label>
+          </div>
+          <div class="row">
+            <label title="Material that stays around the plug, i.e. the collar of the other part around the pocket. Less than 1.5 mm is fragile.">Skin kept around the plug (mm) <input type="number" id="kPWall" step="0.5" min="0.5" value="3"></label>
+          </div>
+        </div>
+        <div id="coneRows">
+          <div class="row">
+            <label title="Inside: the key stays within the piece with a wall of material around it. Whole outline: the key follows the outside edge all the way round (and ignores hollows), so a glove or shoe slides onto it.">Key reaches
+              <select id="kReach">
+                <option value="inside">Inside the piece (wall around it)</option>
+                <option value="outer">Out to the outside edge (glove / shoe fit)</option>
+              </select>
+            </label>
+          </div>
+          <div class="row2">
+            <label>Sides
+              <select id="kSides">
+                <option value="3">3 (triangle)</option><option value="4">4 (square)</option><option value="5">5 (pentagon)</option>
+                <option value="6">6 (hexagon)</option><option value="7">7</option><option value="8">8 (octagon)</option>
+                <option value="10">10</option><option value="12">12</option>
+              </select>
+            </label>
+            <label title="How wide the flat tip is, as a percentage of the base. Never a point: points print badly.">Flat tip (% of base) <input type="number" id="kStub" step="5" min="10" max="90" value="40"></label>
+          </div>
+          <div class="row">
+            <label title="How wide this key is across (mm). Leave empty to fill the whole piece. Set it to fit several small keys side by side on a base plate: the key still follows the outline but never gets wider than this.">Size across (mm) <input type="number" id="kSize" step="0.5" min="1" placeholder="fills the piece"></label>
+          </div>
+          <div class="row" id="kWallRow">
+            <label title="Material left between the key and the outside of the limb">Wall around the key (mm) <input type="number" id="kWall" step="0.5" min="0.5" value="2"></label>
+          </div>
+        </div>
+        <div class="row2">
+          <label id="kClearLbl"><span id="kClearTxt">Socket wider by (mm)</span> <input type="number" id="kClear" step="0.1" min="0" value="1"></label>
+          <label id="kAngleLbl">Side angle ° <input type="number" id="kAngle" step="1" min="3" max="30" value="15"></label>
+        </div>
+        <div class="row" id="kSlideRow">
+          <label>Key slides in from
+            <select id="kSlide"></select>
+          </label>
+        </div>
+        <div class="kv" style="margin-top:8px"><span>Selected key</span><b id="keysInfo">–</b></div>
+        <div class="kv"><span>Its socket</span><b id="keysInfo2">–</b></div>
+        </details>
+      </div>
+
+      <div id="tabPrint" hidden>
+        <p class="hint small" style="margin:0 0 8px">Only if you plan to <b>3D print</b> it. Checks the model <b>at the size it is now</b> for walls too thin to print (a cape, a wing, wisps of hair) and thickens just those. Thick, solid areas are left alone. Set the size first: scale it down afterwards and thin walls get thinner again.</p>
+        <label class="rng" title="Anything thinner than this counts as hairline. Most printers manage 0.4 mm; 0.2 to 0.3 mm is the very least.">Thinnest wall to allow
+          <span class="rngv"><input type="range" id="pMin" min="0.2" max="1" step="0.05" value="0.4"><b id="pMinV">0.40 mm</b></span>
+        </label>
+        <div class="row wrap">
+          <button class="btn sm primary" id="pCheck" disabled>Check for hairline parts</button>
+        </div>
+        <div class="hint small" id="pSummary" style="margin-top:8px"></div>
+        <div id="pResults" hidden>
+          <div class="sub">Pieces <span class="hint" style="text-transform:none;letter-spacing:0">(red on the model = too thin, orange = ticked)</span></div>
+          <div class="row wrap" style="margin-top:4px">
+            <button class="btn sm" id="pSelThin" title="Tick every piece that has a thin area">Tick thin ones</button>
+            <button class="btn sm" id="pSelNone">Untick all</button>
+          </div>
+          <div class="row" style="align-items:center">
+            <span class="hint small" style="white-space:nowrap">Tick loose bits smaller than</span>
+            <input type="number" id="pSmall" value="10" min="0" step="1" style="width:56px"><span class="hint small">mm</span>
+            <button class="btn sm" id="pSelSmall" title="Floating sparks, embers, dust. The biggest piece is never ticked.">Tick</button>
+          </div>
+          <label class="chk" style="margin-top:6px"><input type="checkbox" id="pOnlyThin" checked> only list pieces with thin areas</label>
+          <ul id="pList"></ul>
+          <div class="row wrap">
+            <button class="btn primary" id="pThicken" title="Makes the thin areas of the ticked pieces (or of all pieces, if none are ticked) at least as thick as the setting above">Thicken thin areas</button>
+            <button class="btn danger" id="pDelete" title="Removes the ticked pieces from the model">Delete ticked</button>
+            <button class="btn sm" id="pUndo" disabled>Undo</button>
+          </div>
+        </div>
+      </div>
+
+      <details class="fold" id="cutLegend" hidden>
+        <summary>What the colours mean</summary>
+        <p class="hint small" style="margin-top:4px">Green = key (a plug &amp; socket key is the whole outline, pulled in by the skin), red outline = socket (a dovetail socket opens to the side it slides in from; a cone key fills its piece, narrowing to a flat tip). Bright blue outline = a piece that will be cut; grey = a piece with no key, which is left uncut. Purple = your other planes.</p>
+      </details>
+      <div id="cutActions" hidden>
+        <button class="btn primary" id="btnKeysApply" disabled>Cut &amp; add keys</button>
+        <button class="btn sm" id="btnKeysUndo" disabled>Undo</button>
+      </div>
+    </section>
+
+    <section class="panel" id="pLogos">
+      <h3>Logos &amp; text</h3>
+      <div class="row">
+        <button class="btn sm" id="btnAddLogo">Add logo (PNG / SVG)…</button>
+        <button class="btn sm" id="btnAddText">Add text</button>
+        <input id="logoInput" type="file" hidden accept=".png,.svg,.jpg,.jpeg,.webp,.gif,image/*">
+      </div>
+      <ul id="logoList"></ul>
+      <div id="logoProps" hidden>
+        <div id="textProps" hidden>
+          <label class="full">Text
+            <textarea id="txtContent" rows="2"></textarea>
+          </label>
+          <div class="row">
+            <label>Font
+              <select id="txtFont"></select>
+            </label>
+          </div>
+          <div class="row">
+            <label class="chk"><input type="checkbox" id="txtBold"> Bold</label>
+            <label class="chk"><input type="checkbox" id="txtItalic"> Italic</label>
+          </div>
+        </div>
+        <div class="row2">
+          <label>Width <input type="number" id="lgW" step="any" min="0.1"></label>
+          <label>Height <input type="number" id="lgH" step="any" min="0.1"></label>
+        </div>
+        <div class="row">
+          <label class="chk"><input type="checkbox" id="lgLock" checked> Keep aspect</label>
+          <label class="chk"><input type="checkbox" id="lgMirror"> Mirror</label>
+        </div>
+        <div class="row seg" id="lgMode">
+          <button data-mode="raised" class="on">Raised</button>
+          <button data-mode="engraved">Engraved</button>
+        </div>
+        <div class="row2">
+          <label><span id="lgDepthLabel">Height</span> <input type="number" id="lgDepth" step="0.1" min="0.05"></label>
+          <label>Rotation ° <input type="number" id="lgSpin" step="1"></label>
+        </div>
+        <input type="range" id="lgSpinRange" min="-180" max="180" step="1">
+        <div id="imgProps">
+          <div class="row">
+            <label>Read logo from
+              <select id="lgSource">
+                <option value="auto">Auto</option>
+                <option value="alpha">Transparency</option>
+                <option value="dark">Dark pixels</option>
+                <option value="light">Light pixels</option>
+              </select>
+            </label>
+          </div>
+          <label class="full">Threshold <input type="range" id="lgThresh" min="5" max="95" value="50"></label>
+        </div>
+        <div class="sub">Place on face</div>
+        <div class="row wrap faces">
+          <button class="btn sm" data-face="top">Top</button>
+          <button class="btn sm" data-face="bottom">Bottom</button>
+          <button class="btn sm" data-face="front">Front</button>
+          <button class="btn sm" data-face="back">Back</button>
+          <button class="btn sm" data-face="left">Left</button>
+          <button class="btn sm" data-face="right">Right</button>
+        </div>
+        <div class="row">
+          <button class="btn sm" id="btnPlace">Click on model to place</button>
+          <button class="btn sm danger" id="btnDelLogo">Delete</button>
+        </div>
+        <div class="row wrap">
+          <button class="btn sm primary" id="btnApplyLogo" title="Merge this logo into the model so you can add another one">Apply logo</button>
+          <button class="btn sm" id="btnApplyAll" hidden>Apply all</button>
+          <button class="btn sm" id="btnLogoUndo" disabled>Undo apply</button>
+        </div>
+        <p class="hint">Tip: drag a selected logo straight over the model to move it.</p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h3>Supported files</h3>
+      <p class="hint small">STL · 3MF · AMF · PLY · STEP · IGES · OBJ · FBX · glTF/GLB · USD/USDC/USDZ · DXF (mesh) · BLEND (needs Blender). DWG can’t be read – export it from your CAD as STEP or DXF.</p>
+    </section>
+  </aside>
+
+  <main id="mainWrap">
+    <div id="vMain" class="view">
+      <div id="mainTools">
+        <button class="btn sm" data-cam="iso">Iso</button>
+        <button class="btn sm" data-cam="fit">Fit</button>
+      </div>
+      <div class="dimlbl" id="lblX"></div>
+      <div class="dimlbl" id="lblY"></div>
+      <div class="dimlbl" id="lblZ"></div>
+      <div id="measureBanner" hidden>Click points along the model · drag a dot to adjust · Esc to stop</div>
+      <div id="placeBanner" hidden>Click on the model to place the logo · Esc to cancel</div>
+    </div>
+  </main>
+
+  <aside id="right" class="mini">
+    <button class="btn sm" id="rightToggle" title="Make the Top / Side / Bottom views bigger or smaller">⤢</button>
+    <div id="partsDD" hidden>
+      <button class="btn" id="partsBtn" title="Every part of the model: see it, rename it, hide it">
+        <img id="pdThumb" alt=""><span class="pdtxt"><b id="pdName"></b><small id="pdCount"></small></span><span class="car">▾</span>
+      </button>
+      <div id="partsPop" hidden>
+        <div class="pphead">Parts <span class="hint">hidden parts stay in the model and the export, but aren’t shown or cut</span></div>
+        <ul id="partsPopList"></ul>
+        <button class="btn sm" id="partsShowAll" hidden>Show all parts</button>
+      </div>
+    </div>
+    <div class="vp">
+      <div class="vphead"><span class="vptitle">Top</span><span class="vpdim" id="dimTop"></span></div>
+      <div class="view" id="vTop"></div>
+    </div>
+    <div class="vp">
+      <div class="vphead">
+        <span class="vptitle">Side:
+          <select id="sideSel">
+            <option value="left" selected>Left</option>
+            <option value="right">Right</option>
+            <option value="front">Front</option>
+            <option value="back">Back</option>
+          </select>
+        </span>
+        <span class="vpdim" id="dimSide"></span>
+      </div>
+      <div class="view" id="vSide"></div>
+    </div>
+    <div class="vp">
+      <div class="vphead"><span class="vptitle">Bottom</span><span class="vpdim" id="dimBottom"></span></div>
+      <div class="view" id="vBottom"></div>
+    </div>
+  </aside>
+</div>
+
+<div id="dropOverlay" hidden><div>Drop a 3D file to load it</div></div>
+<div id="busy" hidden><div class="spinner"></div><span id="busyMsg">Working…</span></div>
+<div id="dialog" hidden><div class="dlg" role="dialog" aria-modal="true"><p id="dlgText"></p><div class="dlgBtns"><button id="dlgNo" class="btn">Cancel</button><button id="dlgYes" class="btn primary">OK</button></div></div></div>
+<div id="toast" hidden></div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
