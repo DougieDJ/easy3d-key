@@ -26,9 +26,22 @@ function findBlender() {
     '/opt/homebrew/bin/blender',
     '/usr/local/bin/blender',
     '/usr/bin/blender',
-  ].filter(Boolean);
-  for (const c of candidates) { try { if (fs.existsSync(c)) return c; } catch {} }
-  try { return execFileSync('which', ['blender']).toString().trim() || null; } catch { return null; }
+  ];
+  if (process.platform === 'win32') {
+    // Default Windows install: C:\Program Files\Blender Foundation\Blender <version>\blender.exe
+    for (const base of [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(Boolean)) {
+      try {
+        const root = path.join(base, 'Blender Foundation');
+        const versions = fs.readdirSync(root).filter((d) => d.startsWith('Blender')).sort().reverse();
+        for (const v of versions) candidates.push(path.join(root, v, 'blender.exe'));
+      } catch {}
+    }
+  }
+  for (const c of candidates.filter(Boolean)) { try { if (fs.existsSync(c)) return c; } catch {} }
+  try {
+    const finder = process.platform === 'win32' ? 'where' : 'which';
+    return execFileSync(finder, ['blender']).toString().split(/\r?\n/)[0].trim() || null;
+  } catch { return null; }
 }
 const BLENDER = findBlender();
 
@@ -128,8 +141,15 @@ function listen(port, tries = 0) {
     console.log(`  Blender fallback converter: ${BLENDER ? 'available' : 'not found (.blend / USD fallback disabled)'}`);
     console.log('  Press Ctrl+C to quit.\n');
     if (process.argv.includes('--open')) {
-      const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'start' : 'xdg-open';
-      try { spawn(opener, [url], { detached: true, stdio: 'ignore' }).unref(); } catch {}
+      // On Windows "start" is a cmd.exe built-in, not a program, so it has to go through cmd.
+      const [cmd, args] = process.platform === 'darwin' ? ['open', [url]]
+        : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]]
+        : ['xdg-open', [url]];
+      try {
+        const p = spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true });
+        p.on('error', () => console.log(`  Could not open a browser. Open ${url} yourself.`));
+        p.unref();
+      } catch {}
     }
   });
 }

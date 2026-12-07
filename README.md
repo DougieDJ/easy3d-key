@@ -7,9 +7,17 @@ Fix, resize, cut and brand your 3D models. Runs on your own computer, nothing is
 > **Need to fix lots of files at once?** To bulk-repair models and make them watertight, use [Easy 3D Repair (bulk)](https://github.com/DougieDJ/easy3d-repair).
 
 ## Start in 3 steps
-1. Install [Node.js](https://nodejs.org) (once).
-2. Double-click **start.command** (or run `npm start`).
+1. Install [Node.js](https://nodejs.org) (once, the **LTS** version).
+2. Start it:
+   - **Windows:** double-click **start.bat**
+   - **Mac:** double-click **start.command**
+   - **Any system:** open a terminal in this folder and run `npm install`, then `npm start`
 3. Drop a 3D file into the browser window.
+
+> **First run takes a minute** while it downloads its libraries. Keep the black window open while you use the app, and close it to quit.
+> **Browser didn't open?** Go to <http://localhost:3333>.
+> **Windows says "protected your PC"?** Click **More info**, then **Run anyway**. If you downloaded a ZIP, right-click it, choose **Extract All**, and run from the extracted folder.
+> **Mac says it can't be opened?** Right-click **start.command**, choose **Open**.
 
 ## What can you do?
 - **Resize**: type the real size in mm.
