@@ -1,68 +1,60 @@
 # Easy3D Key
 
-A small local tool: drop a 3D file in, check/fix its size, crop off bases or heads, add logos / text, export STL.
+Fix, resize, cut and brand your 3D models. Runs on your own computer, nothing is uploaded.
 
 ![Easy3D Key: a cut plane with keys placed in each piece](docs/screenshot-cut-with-keys.png)
 
 > **Need to fix lots of files at once?** To bulk-repair models and make them watertight, use [Easy 3D Repair (bulk)](https://github.com/DougieDJ/easy3d-repair).
 
-## Start
-Double-click **start.command** (first run installs libraries; needs Node.js). It opens in your browser
-at http://localhost:3333. Everything runs on your machine; nothing is uploaded.
-Or from a terminal: `npm start`
+## Start in 3 steps
+1. Install [Node.js](https://nodejs.org) (once).
+2. Double-click **start.command** (or run `npm start`).
+3. Drop a 3D file into the browser window.
 
-## Quick guide: cutting with planes and keys
-A **plane** is a flat cut through the model. A **key** is a joint (a cone, plug, rod…) that is added on each side of the cut so the pieces fit back together.
+## What can you do?
+- **Resize**: type the real size in mm.
+- **Repair**: one click makes the model watertight.
+- **Crop**: slice off a base or a head.
+- **Cut with keys**: split a model into parts that click back together.
+- **Add logos and text**: raised or engraved, wrapped onto curved surfaces.
+- **Split into parts**: separate pieces become their own parts.
+- **Dowel and nut holes**: add holes for your own hardware.
+- **Printable check**: find walls too thin to 3D print.
+- **Export**: STL, or a ZIP with one STL per part.
 
-1. **Get the model ready.** Drop a file in, set the real size (X / Y / Z in mm) and press **Repair model** until *Mesh check* shows **Watertight ✓**. Cutting needs a watertight model.
-2. **Open the *Cut with keys* tab.** The model turns see-through, the cut plane shows in blue, and keys are placed automatically in every piece the plane cuts through.
-3. **Choose the plane's direction** in the *Planes* tab: **Height (Z)**, **Left–right (X)** or **Front–back (Y)**.
-4. **Move the plane.** Type a *Position* in mm, use the **−** / **+** buttons (hold to keep moving) or the slider. Pick **Fine / Normal / Coarse** to set the step size.
-5. **Tilt the plane** with the two *Tilt* boxes, or press **Move this plane across a limb: click** and click an arm, leg or tail. The plane lines up with that limb. **Reset tilt** puts it flat again.
-6. **Work with keys.**
-   - **+ Add key** adds one. **Auto-place** puts keys back in the roomiest spot of every piece (*per piece* sets how many).
-   - Click a key in the list to edit it (width, length, depth, which part it sits on). Drag it in the 3D view, or click on the blue plane to move it there.
-   - **Delete** or the **×** removes the selected key. **Make all keys like this one** copies its settings to the rest.
-   - *Key shape & fit* picks the style: Cone (default), Plug & socket, Rod, Flat cut and more.
-7. **Add more planes** (for ribs, fingers or anything curved) in the **Planes** tab:
-   - **Add another plane** saves the current plane and starts a new one, each with its own position, angle and keys.
-   - **Add plane across a limb: click** starts a new plane and aims it at the limb you click.
-   - Click a plane in the list (or its *Plane N* button at the top of *Cut with keys*) to switch to it. **▸** opens its keys and **×** deletes it. Planes you aren't editing show dim purple.
-8. **Cut.** Press the blue button at the bottom (*Cut & add keys*, or *Cut with N planes…* when you have several). All planes are cut in one step. **Undo** takes it back, and you can cut again as often as you like.
-9. **Export.** The Export button saves one ZIP with one STL per part.
+## Quick guide: cut a model with planes and keys
+A **plane** is a flat cut. A **key** is a joint that is added on both sides of the cut so the pieces fit back together.
 
-Good to know: a section of a plane **without a key is not cut** (it shows grey), so every cut section needs at least one key. Press **Esc** to cancel any "click on the model" mode.
+1. **Drop the file in** and set the size.
+2. Press **Repair model** until it says **Watertight ✓**.
+3. Open the **Cut with keys** tab. Keys are placed for you.
+4. **Move the plane**: type a position, use **−** / **+**, or drag the slider.
+5. **Tilt the plane**: use the tilt boxes, or click **Move this plane across a limb** and click an arm or leg.
+6. **Change the keys**:
+   - **+ Add key** adds one.
+   - **Auto-place** resets them.
+   - Drag a key to move it.
+   - **Delete** removes it.
+7. **Need more cuts?** Open the **Planes** tab and press **Add another plane**.
+8. Press the blue **Cut** button at the bottom. **Undo** takes it back.
+9. Press **Export** to get a ZIP with one STL per part.
+
+> **Tip:** a plane section with no key is **not cut**. Press **Esc** to cancel any "click on the model" mode.
 
 ![The Planes tab with two planes, each with its own keys](docs/screenshot-planes.png)
 
-## Use
-- **Drop a file** anywhere (or *Open file…*). Dropping a PNG/SVG later adds it as a logo.
-- **Split into parts** (button in the top bar, after *Repair model*): appears when the model holds several separate objects that don't touch (a doll's limbs and joints, a kit of pieces) and says how many, e.g. *Split into 14 parts*. One click makes each object its own part (`part_001`, `part_002`, …), tinted like cut parts, listed in the Parts drop-down, and saved as its own STL in the export ZIP (the Export button counts them). The inside wall of a hollow object stays with it instead of becoming a part of its own. On a model that already has parts it splits each part further (`leg_01`, `leg_02`). Cut with keys keeps working on the parts; Undo steps back.
-- **Parts drop-down (top right)**: once the model has two or more parts, a drop-down above the Top / Side / Bottom views lists every part with a picture and its name. Click a name to rename it, press **Hide** to put a part out of the way (it vanishes from the views and is left out of cutting, keys, size and measuring, so you can work on the others without them interfering) and **Show** to bring it back. Hidden parts are never deleted: they keep their place, follow any resize, are included in the ZIP export, and *Undo* steps back through hiding and showing. At least one part has to stay visible, and logos / crop wait until everything is shown again.
-- **Weapons tab (take a held weapon out of the hands)**: for figures holding a sword, spear, axe or staff. Set the real size first, open **Cut with keys → Weapons**, then click the weapon's handle just above the fist (end A) and just below it (end B); for two hands, above the upper and below the lower. The shaft is found automatically, even on carved or wrapped grips, and the pink line shows the hole. The tool then bores a perfectly round **hole through the hand(s)** (diameter set from the shaft, editable, plus a loose fit) and gives the **weapon a smooth round pin** that slides through it. The weapon goes into the Parts box (hidden) and into the export ZIP with the figure. Choose **one piece** (spear, staff: slides through the hand) or **two pieces with a twist-lock** (sword or axe with something big at both ends: the pieces slide in from either side, meet inside the hand and lock with a bayonet twist, so the weapon stays put but can still be taken off to electroplate it). If the weapon also touches the figure elsewhere (a blade on a leg), you are told which end is still joined; click **Cut apart where it touches** on that spot, or use the optional *cut-free width* (a thin gap around each end). Models with open edges use a looser cut and say so.
-- **Dowels & nuts tab (holes for your own hardware)**: set the real size first, then press **+ Dowel hole** or **+ Nut** and click the model where it goes in. The direction is the axis closest to straight in (change it, or pick *straight into the surface*). **Dowel**: pick a rod size (3 to 30 mm, or type your own) and the gap all round (1 mm by default, 0.5 for snug); the hole is the rod plus the gap, a set depth or all the way through. **Nut**: M2 to M16 (ISO sizes) with a 0.2 mm gap. It goes in either *straight* (a hex well from the surface) or *from the side* (a slot to the nearest outside; the slot piece comes back as its own part, `slot_piece_01`, to slide in after the nut and glue). The bolt hole runs from the surface into the nut, all the way through the model, or not at all. Each hole shows the thinnest wall left around it and the biggest rod or nut that fits there, and **Centre it** slides it into the middle of that bit of the model. Pink = cut away, green = slot piece. **Cut the holes** cuts every hole into every part it reaches (Undo puts it back).
-- **Printable check tab (hairline walls, only if you will 3D print)**: set the real size first, then pick the thinnest wall your printer can print (0.2 to 1 mm, default 0.4) and press **Check for hairline parts**. Walls thinner than that show in red, and the pieces of the model are listed with how much of each is too thin. **Thicken thin areas** builds up only the hairline parts (a cape, wisps of hair) to the chosen thickness and leaves thick, solid areas alone; tick pieces first to thicken just those. Tick loose bits (sparks, embers) and **Delete ticked** to remove them instead of fattening them. Undo works for both. Scaling the model afterwards changes wall thickness, so check again after any resize.
-- **Several files at once**: drop (or select) two or more 3D files together and each becomes its own **part**, left exactly where its file put it, so a leg and the boot it fits into load as a pair. The small **Move** box on the left (shown whenever the model has more than one part) moves the part picked in the Parts drop-down (top right): type its centre X / Y / Z to move it against the others, or press *Line up with the others* to slide it sideways onto their middle (height is left alone). *Undo move* steps back. Cutting with keys then works on every part the plane passes through, and parts without a key are left alone. *Repair model* repairs each part on its own, so parts never get joined to each other. Export gives one STL per part, named after the file (`leg_r.stl`, or `leg_r_bottom.stl` / `leg_r_top.stl` once cut). Units come from each file; use *File units* or the size boxes to scale the whole group together.
-- **Size**: type X / Y / Z in mm (proportions locked by default). *File units* fixes files that arrive 1000× too big/small. **Measure along the model** (under the Size boxes): press it, then click points on the model in order (e.g. foot, knee, hip, head, which works for a crouched figure too). The lengths of the pieces add up to one total; type the total you want (e.g. 180 mm) and press *Scale model*: the whole model scales evenly so that path is exactly that long. Drag a dot to adjust it, × removes a point, *Aim for the middle of the part* puts the dot inside the limb instead of on its skin. The points follow rotations and resizes; Esc stops measuring.
-  Rotate buttons and *Y-up → Z-up* fix orientation; the part always sits on the bed.
-- **Crop**: sliders per axis show what will be removed (cyan box); *Apply crop* cuts and closes the face. *Undo crop* is available.
-- **Repair model** (button in the top bar, amber with a problem count when the Mesh check isn't green): closes holes, joins seams that don't quite meet, removes duplicate / bad faces, and turns flipped faces the right way round, so the model becomes a watertight solid. Cutting with keys and logos need that. (Many files to repair? Use [Easy 3D Repair (bulk)](https://github.com/DougieDJ/easy3d-repair).) If you press *Cut & add keys* on an open model it offers to repair first and keeps your keys. If the standard repair can't close everything it offers to rebuild the model as a fresh solid (slower, ~15 s, and details finer than ~1% of the model size are smoothed away). Undo steps back.
-- **Cut with keys** (second tab in the same panel): choose the cut plane (Z / X / Y + position). The model turns see-through and the app finds every separate piece the plane cuts through (e.g. left arm, torso, right arm) and puts a key in the roomiest spot of each (*Auto-place*, with a "per piece" count). Each key is its own object: *Add key*, drag it in the 3D view (or click the blue plane to move the selected key there), set its width / length / depth / position, flip it to the other part, or delete it. Keys are short blocks, not rails. *Cut & add keys* splits the model into parts that stay together in place (tinted differently). **You can cut again** along any axis as many times as you like: each new cut slices every part the plane passes through, with its own keys, and the parts are named as they split (`bottom`, `top` → `bottom_left`, `bottom_right`, …). **Export saves one ZIP** with one STL per part. **Only sections that have a key are cut**: delete a key and that section of the plane is left whole (shown grey), and a part with no keys isn't cut at all. **The plane can be tilted**: use the two tilt boxes, or press *Move this plane across a limb* and click on an arm, leg or tail: the app reads which way that limb points, puts the plane across it at that angle and adds one key in that limb only. **Several planes in one cut**: the **Planes** tab (next to *Cut with keys*) holds a list of planes, each with its own height / direction, position, tilt and keys. *Add another plane* (or *Add plane across a limb*, then click a rib, finger or tail) saves the plane you were on, with its keys, and starts the next one; click any plane in the list (or the *Plane N* buttons at the top of the *Cut with keys* tab) to go back and edit it, × deletes it. The keys of the selected plane are placed in the *Cut with keys* tab; the other planes show dim purple in the 3D view. The cut button at the bottom of both tabs (*Cut with N planes*) cuts plane by plane, each one on the pieces the one before left, in a single step with a single Undo. If any plane fails nothing is changed. This is for curved things like a rib cage, where ribs sit at different heights and angles and one flat plane can't reach them all. The socket is cut **1 mm wider** (and 0.5 mm deeper) than the key (*Socket wider by*). Key shapes: **Cone** (the default): takes the whole outline of the piece (an arm, a leg, a foot) as a polygon with 3–12 sides (hexagon by default, set with *Sides*), keeps a *Wall around the key* of material around it, and narrows to a flat stub (*Flat tip %*, never a point, since points print badly) over the key's *Depth*; the socket is the same shape, a little bigger. It drops straight in and holds the whole limb, so a foot can sit inside a shoe. One cone per piece. **Size across** (per key) caps how wide a cone gets: leave it empty and the cone fills its piece; type a size (e.g. 14 mm) and it keeps following the outline but never gets wider, so you can put three or four small cones side by side on a base plate (*Add key* copies the selected key's size, *per piece* works again). **Every key has its own settings**: select a key and the Fit boxes (shape, sides, flat tip, reach, wall, angle, slide direction) change that key only, so you can have a 6-sided outer cone on a big piece and a 3-sided inner cone on a small one. Tick *change all keys together* to edit them all at once, or press *Make all keys like this one*. *Key reaches* picks the size: **Inside the piece** (wall left around it) or **Out to the outside edge**, where the polygon runs right out to the outline all the way round and ignores hollows, so a glove, shoe or any hollow part gets a tapered tongue and groove that follows its whole rim instead of a small plug. **Plug & socket** (the fourth shape, for a neck into a shoulder or an ankle into a shoe): the key is the piece's whole outline pulled in by *Skin kept around the plug* (3 mm by default), so it runs along the entire edge instead of being one small peg. It is straight for the first part of its *Depth* (*Straight part %*, so it slides in) and then narrows to a flat tip (*Flat tip %*) like a cone so it locks. It stays on the part chosen in *Key on*; the other part gets the matching pocket (a little bigger, *Socket wider by*) and keeps a collar of skin around it. One plug per piece, and it works on tilted planes and in multi-plane cuts. Use it where the receiving part has thick material around the joint (a shoulder, a shoe). It is not for a thin shell like a bare ankle into a foot: if the piece is narrower than 3 mm everywhere once the skin is kept, the key is marked *too thin* and the cut refuses to run (make the skin smaller, move the plane to a thicker spot, or pick another shape); less than 1.5 mm of skin shows *thin skin*. **Rod** (the fifth shape): a plain round pin (*Diameter* and *Pin length*) with a small chamfer on its tip. It only keeps the parts lined up, so they can still be turned or slid, and you can put several in one piece (*per piece*). *The rod is* picks what gets made: **a printed pin on one part and a hole in the other** (the hole is *Hole wider than the rod by* 1 mm), **a hole in both parts** (nothing is printed, each part gets a hole *Hole depth* deep, so you can add your own steel rod, dowel or axle later: the rod is twice the depth long), or **a hole in one part only** (e.g. a hole in a wheel, with nothing on the other side; *Hole in* picks the part). **Flat cut** (the sixth shape): no key and no socket, just a clean flat cut, for gluing later, taking a part on and off for measuring, or when the other portion is made from something else. The piece it sits in is tinted and gets cut; a piece with no key (or no flat cut) is still left whole. *Tapered peg* (a smaller block that drops straight in). *Dovetail* (the socket opens to the side the key slides in from, since a closed dovetail pocket can't be assembled; handy for wheels). The model must be watertight; apply logos before cutting; a cut model can't be cropped or given logos until you Undo (Undo steps back one cut at a time).
-- **Logos & text**: add a PNG/SVG or type text. They **wrap onto curved surfaces** (shrink-wrapped to the model).
-  *Raised* = height in mm above the surface; *Engraved* = cut depth in mm into the surface. Both are editable.
-  Also width/height, rotation and mirror. Drag a logo over the model, click *Click on model to place*, or snap it
-  to Top/Bottom/Front/Back/Left/Right. PNG/SVG: read the logo from transparency, dark or light pixels; adjust the threshold.
-  **Apply logo** merges it into the model (raised is fused on, engraved is cut out) so you can add the next one,
-  even on top of the previous one. *Undo apply* steps back. Logos you don't apply are still included on export.
-- **Right column**: Top, Side (Left by default – pick Left/Right/Front/Back) and Bottom, with overall sizes.
-- **Preview final result** shows the merged model; **Export STL** writes a binary STL (raised logos merged in, engraved logos cut out).
+## Quick tips
+- **Several files at once?** Drop them together and each becomes its own part.
+- **Logo?** Drop a PNG or SVG on the window.
+- **Wrong direction or size?** Use the **Rotate** buttons, **Y-up → Z-up** or **File units**.
+- **Hands holding a sword or staff?** The **Weapons** tab takes the weapon out of the hands.
+- **Made a mistake?** Almost everything has an **Undo**.
 
-## Formats
-STL, 3MF, AMF, PLY, STEP/STP, IGES/IGS, OBJ, FBX, glTF/GLB, USD/USDC/USDA/USDZ, WRL/WRZ (VRML 1 and 2: shapes only, colours are ignored, read as Y-up), DAE (COLLADA: shapes only; the file's own units and up direction are used), DXF (3D mesh faces only).
-BLEND (and a fallback for tricky USD/FBX) uses Blender if installed. **DWG cannot be read** (closed Autodesk format):
-export STEP or DXF from your CAD program instead.
+## Files it opens
+STL, 3MF, AMF, PLY, STEP, IGES, OBJ, FBX, glTF/GLB, USD, WRL, DAE, DXF (and BLEND if Blender is installed). DWG can't be read: export STEP or DXF instead.
 
-**Layout:** the left panel is wide enough to read comfortably; the Top / Side / Bottom views sit in the top right corner of the 3D view as three 50 px thumbnails. Press the small ⤢ button beside them to expand them, ⤡ to shrink them again (the choice is remembered).
+## Want every detail?
+See the [full details](docs/DETAILS.md) for every button and option.
 
 ## License
 Licensed under the **Apache License 2.0 with the Commons Clause v1.0** (see [LICENSE](LICENSE)).
