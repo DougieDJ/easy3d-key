@@ -2,10 +2,36 @@
 
 A small local tool: drop a 3D file in, check/fix its size, crop off bases or heads, add logos / text, export STL.
 
+![Easy3D Key: a cut plane with keys placed in each piece](docs/screenshot-cut-with-keys.png)
+
 ## Start
 Double-click **start.command** (first run installs libraries; needs Node.js). It opens in your browser
 at http://localhost:3333. Everything runs on your machine; nothing is uploaded.
 Or from a terminal: `npm start`
+
+## Quick guide: cutting with planes and keys
+A **plane** is a flat cut through the model. A **key** is a joint (a cone, plug, rod…) that is added on each side of the cut so the pieces fit back together.
+
+1. **Get the model ready.** Drop a file in, set the real size (X / Y / Z in mm) and press **Repair model** until *Mesh check* shows **Watertight ✓**. Cutting needs a watertight model.
+2. **Open the *Cut with keys* tab.** The model turns see-through, the cut plane shows in blue, and keys are placed automatically in every piece the plane cuts through.
+3. **Choose the plane's direction** in the *Planes* tab: **Height (Z)**, **Left–right (X)** or **Front–back (Y)**.
+4. **Move the plane.** Type a *Position* in mm, use the **−** / **+** buttons (hold to keep moving) or the slider. Pick **Fine / Normal / Coarse** to set the step size.
+5. **Tilt the plane** with the two *Tilt* boxes, or press **Move this plane across a limb: click** and click an arm, leg or tail. The plane lines up with that limb. **Reset tilt** puts it flat again.
+6. **Work with keys.**
+   - **+ Add key** adds one. **Auto-place** puts keys back in the roomiest spot of every piece (*per piece* sets how many).
+   - Click a key in the list to edit it (width, length, depth, which part it sits on). Drag it in the 3D view, or click on the blue plane to move it there.
+   - **Delete** or the **×** removes the selected key. **Make all keys like this one** copies its settings to the rest.
+   - *Key shape & fit* picks the style: Cone (default), Plug & socket, Rod, Flat cut and more.
+7. **Add more planes** (for ribs, fingers or anything curved) in the **Planes** tab:
+   - **Add another plane** saves the current plane and starts a new one, each with its own position, angle and keys.
+   - **Add plane across a limb: click** starts a new plane and aims it at the limb you click.
+   - Click a plane in the list (or its *Plane N* button at the top of *Cut with keys*) to switch to it. **▸** opens its keys and **×** deletes it. Planes you aren't editing show dim purple.
+8. **Cut.** Press the blue button at the bottom (*Cut & add keys*, or *Cut with N planes…* when you have several). All planes are cut in one step. **Undo** takes it back, and you can cut again as often as you like.
+9. **Export.** The Export button saves one ZIP with one STL per part.
+
+Good to know: a section of a plane **without a key is not cut** (it shows grey), so every cut section needs at least one key. Press **Esc** to cancel any "click on the model" mode.
+
+![The Planes tab with two planes, each with its own keys](docs/screenshot-planes.png)
 
 ## Use
 - **Drop a file** anywhere (or *Open file…*). Dropping a PNG/SVG later adds it as a logo.
