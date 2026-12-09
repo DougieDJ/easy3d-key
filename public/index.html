@@ -27,7 +27,7 @@
     <button id="btnPick" class="btn" hidden title="This file is made of several named objects (body, hair, weapons…). Choose which of them go together into each exported piece, and which are left out, without breaking the model into hundreds of loose bits.">Pick pieces</button>
     <button id="btnSplit" class="btn" hidden title="This model is made of several separate objects that don’t touch. Split them into parts in one go: each becomes its own part (own colour, own STL in the export ZIP), and you can still cut them with keys afterwards.">Split into parts</button>
     <input id="fileInput" type="file" hidden multiple
-      accept=".stl,.3mf,.amf,.ply,.step,.stp,.iges,.igs,.dxf,.dwg,.fbx,.obj,.blend,.usd,.usdc,.usda,.usdz,.gltf,.glb,.wrl,.wrz,.dae">
+      accept=".stl,.3mf,.amf,.ply,.step,.stp,.iges,.igs,.dxf,.dwg,.fbx,.obj,.blend,.usd,.usdc,.usda,.usdz,.gltf,.bin,.glb,.wrl,.wrz,.dae">
     <span id="fileName" class="muted">No file loaded – drop one anywhere</span>
     <span class="spacer"></span>
     <label class="chk"><input type="checkbox" id="optSmooth"> Smooth shading</label>
@@ -391,6 +391,15 @@
           <p class="hint small" style="margin-top:6px">Drag the key in the 3D view, or click on the blue plane to move it there.</p>
         </div>
 
+        <div id="scopeBox" hidden>
+          <div class="sub">Pieces to cut <span class="hint" style="text-transform:none;letter-spacing:0">(the plane cuts only the ticked ones)</span></div>
+          <div class="row wrap">
+            <button class="btn sm" id="scAll" title="Cut every piece the plane crosses">Tick all</button>
+            <button class="btn sm" id="scNone" title="Untick everything, then tick just the piece you want to cut">Untick all</button>
+          </div>
+          <ul id="scopeList"></ul>
+        </div>
+
         <details class="fold" id="fitBox" open>
         <summary>Key shape &amp; fit <span class="hint">for <b id="kFitFor">new keys</b></span></summary>
         <div class="row wrap">
@@ -421,7 +430,7 @@
           </div>
         </div>
         <div id="flatRows" hidden>
-          <p class="hint small" style="margin:0">A clean flat cut with no key and no socket: the parts just sit flat against each other. Use it when you will glue them, or want to take the part on and off for measuring, or only 3D print one portion. Every piece the plane crosses gets cut.</p>
+          <p class="hint small" style="margin:0">A clean flat cut with no key and no socket: the parts just sit flat against each other. Use it when you will glue them, or want to take the part on and off for measuring, or only 3D print one portion. Every piece the plane crosses gets cut, unless you untick it under <b>Pieces to cut</b>.</p>
         </div>
         <div id="plugRows" hidden>
           <p class="hint small" style="margin:0 0 6px">The plug follows the whole outline of the piece, pulled in by the skin below. It slides straight in, then narrows to a cone so it locks. It stays on the part chosen in <b>Key on</b>; the other part gets the pocket and keeps a collar of skin around it. Use it where that part has thick material around the joint (a shoulder or a shoe), not for a thin shell.</p>
@@ -510,6 +519,7 @@
       <div id="cutActions" hidden>
         <button class="btn primary" id="btnKeysApply" disabled>Cut &amp; add keys</button>
         <button class="btn sm" id="btnKeysUndo" disabled>Undo</button>
+        <p class="hint small" id="cutWhy" style="margin:6px 0 0"></p>
       </div>
     </section>
 
@@ -590,7 +600,7 @@
 
     <section class="panel">
       <h3>Supported files</h3>
-      <p class="hint small">STL · 3MF · AMF · PLY · STEP · IGES · OBJ · FBX · glTF/GLB · USD/USDC/USDZ · DXF (mesh) · BLEND (needs Blender). DWG can’t be read – export it from your CAD as STEP or DXF.</p>
+      <p class="hint small">STL · 3MF · AMF · PLY · STEP · IGES · OBJ · FBX · glTF/GLB (a .gltf: select its .bin too) · USD/USDC/USDZ · DXF (mesh) · BLEND (needs Blender). DWG can’t be read – export it from your CAD as STEP or DXF.</p>
     </section>
   </aside>
 

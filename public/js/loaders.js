@@ -279,12 +279,39 @@ async function viaBlender(file, ext) {
   return { soup: soupFromObject(gltf.scene), objects: objectsFromRoot(gltf.scene) };
 }
 
+// ---------------------------------------------------------------- glTF with its own files
+const BLANK_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+const baseName = (u) => { let n = String(u).split(/[\\/]/).pop().split(/[?#]/)[0]; try { n = decodeURIComponent(n); } catch {} return n.toLowerCase(); };
+/**
+ * A .gltf is only the description: its geometry sits in a separate .bin file (named inside it) that must be opened with it.
+ * This hands the loader the .bin the user picked, and a blank image for textures (only the shape matters here).
+ * Throws a plain-English error when the .bin is missing.
+ */
+function gltfManager(text, sidecars) {
+  let def; try { def = JSON.parse(text); } catch { return undefined; }
+  const have = new Map(sidecars.map((f) => [baseName(f.name), f]));
+  const missing = (def.buffers || []).map((b) => b.uri).filter((u) => u && !/^data:/i.test(u) && !have.has(baseName(u))).map((u) => { try { return decodeURIComponent(u); } catch { return u; } });
+  if (missing.length) {
+    const e = new Error(`This .gltf keeps its shape in a separate file: “${missing[0]}”.\nOpen them together: in the Open window select the .gltf AND the .bin at once (hold Cmd or Ctrl), or drop both onto the page at the same time.`);
+    e.sidecar = true;
+    throw e;
+  }
+  const manager = new THREE.LoadingManager();
+  manager.setURLModifier((url) => {
+    if (/^(data|blob):/i.test(url)) return url;
+    const f = have.get(baseName(url));
+    if (f && /\.bin$/i.test(f.name)) return URL.createObjectURL(f);
+    return BLANK_PNG; // textures: not needed for printing
+  });
+  return manager;
+}
+
 // ---------------------------------------------------------------- main entry
 /**
  * @returns {{soup: Float32Array, units: 'mm'|'m', yUp: boolean, note?: string, objects?: {name: string, soup: Float32Array}[]|null}}
  * `objects` is the same geometry kept apart per named object of the file (null for single-object files and STL etc.).
  */
-export async function loadAny(file) {
+export async function loadAny(file, sidecars = []) {
   const ext = extOf(file.name);
   if (!ACCEPTED.includes(ext)) throw new Error(`.${ext || '?'} isn’t a supported 3D format.`);
   if (ext === 'dwg') {
@@ -308,7 +335,8 @@ export async function loadAny(file) {
       case 'fbx': soup = scene(new FBXLoader().parse(buffer, '')); yUp = true; break;
       case 'glb': case 'gltf': {
         const data = ext === 'gltf' ? text() : buffer;
-        const gltf = await new Promise((ok, no) => new GLTFLoader().parse(data, '', ok, no));
+        const loader = new GLTFLoader(ext === 'gltf' ? gltfManager(data, sidecars) : undefined);
+        const gltf = await new Promise((ok, no) => loader.parse(data, '', ok, no));
         soup = scene(gltf.scene); yUp = true; units = 'm';
         break;
       }
@@ -333,7 +361,7 @@ export async function loadAny(file) {
     if (!soup || soup.length < 9) throw new Error('No triangles found in this file.');
   } catch (err) {
     // Last resort for the formats Blender understands well
-    if (['usd', 'usdc', 'usda', 'usdz', 'fbx', 'obj', 'ply', 'glb', 'gltf'].includes(ext)) {
+    if (!err.sidecar && ['usd', 'usdc', 'usda', 'usdz', 'fbx', 'obj', 'ply', 'glb', 'gltf'].includes(ext)) {
       try {
         const b = await viaBlender(file, ext);
         return { soup: b.soup, objects: b.objects, units: ['usd', 'usdc', 'usda', 'usdz'].includes(ext) ? 'm' : 'mm', yUp: false, note: 'Converted with Blender' };

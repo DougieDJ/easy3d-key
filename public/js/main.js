@@ -176,11 +176,11 @@ function transformAll(M, bed = true) {
   viewer.requestRender();
 }
 
-async function loadFile(file) {
+async function loadFile(file, sidecars = []) {
   busy(`Reading ${file.name}…`);
   await paint();
   try {
-    const r = await loadAny(file);
+    const r = await loadAny(file, sidecars);
     busy('Preparing mesh…');
     await paint();
     setModel(file.name, r);
@@ -196,7 +196,7 @@ async function loadFile(file) {
 }
 
 /** Several files dropped together: each becomes its own part, left where the file put it. */
-async function loadGroup(files) {
+async function loadGroup(files, sidecars = []) {
   busy(`Reading ${files.length} files…`);
   await paint();
   try {
@@ -204,7 +204,7 @@ async function loadGroup(files) {
     for (let i = 0; i < files.length; i++) {
       busy(`Reading ${files[i].name} (${i + 1} of ${files.length})…`);
       await paint();
-      const r = await loadAny(files[i]);
+      const r = await loadAny(files[i], sidecars);
       const k = UNIT_MM[r.units];
       let soup = r.soup;
       if (k !== 1) for (let j = 0; j < soup.length; j++) soup[j] *= k;
@@ -1146,7 +1146,7 @@ $('btnSplit').addEventListener('click', async () => {
 // object sitting on that plane; keys can be auto-placed per piece, added, dragged, resized, flipped and deleted.
 // The plane can be tilted: all key work happens in a local frame where the plane is z = 0 (x/y run across it), and results
 // are rotated back. `axis` + two tilt angles give the plane's normal; `pos` is its distance from the origin along it.
-const K = { axis: 'z', tp: 0, tq: 0, pos: 0, style: 'cone', edge: 'inside', size: 0, sides: 6, stub: 40, straight: 50, rodMode: 'pin', wall: 2, angle: 15, clear: 1, slide: 'x', slideSign: 1, per: 1, manual: false, sel: null, frame: null, picking: false };
+const K = { off: new Set(), axis: 'z', tp: 0, tq: 0, pos: 0, style: 'cone', edge: 'inside', size: 0, sides: 6, stub: 40, straight: 50, rodMode: 'pin', wall: 2, angle: 15, clear: 1, slide: 'x', slideSign: 1, per: 1, manual: false, sel: null, frame: null, picking: false };
 let keys = [];
 let keySeq = 0;
 let sec = null; // cross-section pieces at the plane
@@ -1160,8 +1160,8 @@ let keyDrag = null;
 let planes = [];
 let activeP = null;
 let planeSeq = 0;
-const PLANE_PROPS = ['axis', 'tp', 'tq', 'pos', 'manual', 'sel', 'slide', 'slideSign'];
-const newPlane = () => ({ id: ++planeSeq, keys: [], box: null });
+const PLANE_PROPS = ['off', 'axis', 'tp', 'tq', 'pos', 'manual', 'sel', 'slide', 'slideSign'];
+const newPlane = () => ({ id: ++planeSeq, keys: [], box: null, off: new Set() });
 /** Copy what is being edited into its plane object. */
 function savePlane() {
   const P = activeP; if (!P) return;
@@ -1183,6 +1183,8 @@ const ENTRY_NAME = { x: ['the left', 'the right'], y: ['the front', 'the back'],
 const inCut = () => cutTab === 'keys' || cutTab === 'planes';
 const keysActive = () => inCut() && !!S.geometry;
 const selKey = () => keys.find((k) => k.id === K.sel) || null;
+/** A key that will be used: it sits in a piece, and that piece is ticked under “Pieces to cut”. */
+const keyLive = (k, off = K.off) => k.isl >= 0 && !off.has(k.part);
 
 const E = { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1) };
 const rad = (d) => (d * Math.PI) / 180;
@@ -1232,21 +1234,28 @@ function makeKey(u, v, r, side = 'lower', from = K) {
 const keyShape = (isl, k = K) => (k.style === 'cone' && k.edge === 'outer' ? geo.outerOnly(isl) : isl);
 const coneWall = (k) => (k.edge === 'outer' ? K.clear / 2 + 0.1 : k.wall);
 
-/** Put keys in the roomiest spot of every piece of the cut. */
+/** Keys for one piece of the cut, in its roomiest spot (null when it has no room). A flat cut has no key to fit, so any spot will do. */
+function placeKeysIn(isl) {
+  const pts = geo.placeInIsland(keyShape(isl), fillsPiece(K) ? 1 : K.per); // a cone with no size set fills its whole piece: one per piece
+  if (!pts.length || (K.style !== 'flat' && pts[0].r < 2.5)) return null;
+  return pts.map((p) => {
+    // several keys share the piece: keep each one's footprint (about 0.72 × r) clear of its neighbours
+    let r = p.r;
+    for (const q of pts) if (q !== p) r = Math.min(r, (Math.hypot(p.u - q.u, p.v - q.v) / 2 - 1) / 0.72);
+    return makeKey(p.u, p.v, Math.max(r, 1));
+  });
+}
+/** Put keys in the roomiest spot of every piece of the cut (except pieces unticked under “Pieces to cut”). */
 function autoPlace() {
   keys = [];
   K.sel = null;
   if (!sec) return;
   let skipped = 0;
   for (const isl of sec.islands) {
-    const pts = geo.placeInIsland(keyShape(isl), fillsPiece(K) ? 1 : K.per); // a cone with no size set fills its whole piece: one per piece
-    if (!pts.length || pts[0].r < 2.5) { skipped++; continue; }
-    for (const p of pts) {
-      // several keys share the piece: keep each one's footprint (about 0.72 × r) clear of its neighbours
-      let r = p.r;
-      for (const q of pts) if (q !== p) r = Math.min(r, (Math.hypot(p.u - q.u, p.v - q.v) / 2 - 1) / 0.72);
-      keys.push(makeKey(p.u, p.v, Math.max(r, 1)));
-    }
+    if (K.off.has(isl.part)) continue;
+    const ks = placeKeysIn(isl);
+    if (!ks) { skipped++; continue; }
+    keys.push(...ks);
   }
   K.sel = keys[0]?.id ?? null;
   K.skipped = skipped;
@@ -1353,7 +1362,7 @@ function drawKeys() {
   plane.userData.isPlane = true;
   keysGroup.add(plane);
   keys.forEach(deriveKey);
-  const keyedIsl = new Set(keys.filter((k) => k.isl >= 0).map((k) => k.isl));
+  const keyedIsl = new Set(keys.filter((k) => keyLive(k)).map((k) => k.isl));
   sec.islands.forEach((isl, i) => {
     for (const loop of [isl.outer, ...isl.holes]) {
       const lg = new THREE.BufferGeometry();
@@ -1366,6 +1375,7 @@ function drawKeys() {
   // keys
   markClashes();
   for (const k of keys) {
+    if (k.isl >= 0 && K.off.has(k.part)) continue; // its piece is unticked: nothing to show
     const selected = k.id === K.sel;
     const bad = k.isl < 0 || k.clash;
     const colour = bad ? 0xff4d4d : selected ? 0xffd166 : k.tight ? 0xffa94d : 0x3fdc7a;
@@ -1516,12 +1526,55 @@ function renderKeyList() {
       : `${f1(d.tip)} at tip, ${f1(d.base)} at base, ${f1(k.length)} long, ${f1(k.depth)} deep`;
     if (!['cone', 'plug', 'rod', 'flat'].includes(k.style)) $('keysInfo2').textContent = `${f1((k.style === 'peg' ? d.base : d.tip) + K.clear)} wide, ${f1(k.length + K.clear)} long, ${f1(k.depth + K.clear / 2)} deep`;
   } else { $('keysInfo').textContent = '–'; $('keysInfo2').textContent = '–'; }
-  const usable = planes.reduce((n, P) => n + (P === activeP ? keys : P.keys).filter((k) => k.isl == null || k.isl >= 0).length, 0);
-  const used = planes.filter((P) => (P === activeP ? keys : P.keys).some((k) => k.isl == null || k.isl >= 0)).length;
+  const ok = (P, k) => k.isl == null || keyLive(k, P === activeP ? K.off : P.off);
+  const planeKeys = (P) => (P === activeP ? keys : P.keys).filter((k) => ok(P, k));
+  const usable = planes.reduce((n, P) => n + planeKeys(P).length, 0);
+  const used = planes.filter((P) => planeKeys(P).length).length;
+  const allFlat = usable > 0 && planes.every((P) => planeKeys(P).every((k) => k.style === 'flat'));
+  const flatPieces = planes.reduce((n, P) => n + new Set(planeKeys(P).map((k) => k.isl)).size, 0);
   $('btnKeysApply').disabled = !usable;
-  $('btnKeysApply').textContent = !usable ? 'Cut & add keys'
+  $('btnKeysApply').textContent = !usable ? (K.style === 'flat' ? 'Cut flat (no key)' : 'Cut & add keys')
+    : allFlat ? (used > 1 ? `Cut with ${used} planes (flat, no keys)` : `Cut ${flatPieces} piece${flatPieces === 1 ? '' : 's'} flat (no key)`)
     : used > 1 ? `Cut with ${used} planes & add ${usable} keys` : `Cut & add ${usable} key${usable === 1 ? '' : 's'}`;
+  // say why the button is grey
+  $('cutWhy').textContent = usable || !S.geometry ? ''
+    : !sec ? 'The plane misses the model. Move it so it crosses a piece.'
+    : sec.islands.length && sec.islands.every((i) => K.off.has(i.part)) ? 'Every piece is unticked under “Pieces to cut”. Tick the ones to cut.'
+    : K.style === 'flat' ? 'No piece here to cut flat. Move the plane so it crosses the model.'
+    : 'Add a key inside a piece first (+ Add key or Auto-place).';
+  renderScope();
 }
+
+/** “Pieces to cut”: which of the pieces (objects) this plane crosses it should cut. Shown only when it crosses more than one. */
+function renderScope() {
+  const ids = sec ? [...new Set(sec.islands.map((i) => i.part))] : [];
+  $('scopeBox').hidden = ids.length < 2;
+  if (ids.length < 2) return;
+  const ul = $('scopeList');
+  ul.innerHTML = '';
+  const names = S.partNames || [];
+  for (const id of ids) {
+    const n = sec.islands.filter((i) => i.part === id).length;
+    const li = document.createElement('li');
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !K.off.has(id);
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = names[id] || partName(id + 1);
+    li.append(cb, nm);
+    if (n > 1) { const sz = document.createElement('span'); sz.className = 'sz'; sz.textContent = `${n} sections`; li.appendChild(sz); }
+    li.addEventListener('click', (e) => { if (e.target !== cb) cb.checked = !cb.checked; setScope([id], cb.checked); });
+    ul.appendChild(li);
+  }
+}
+function setScope(ids, on) {
+  for (const id of ids) on ? K.off.delete(id) : K.off.add(id);
+  if (!K.manual) { refreshKeys(true); return; } // auto-placed keys follow the ticks
+  for (const [i, isl] of sec.islands.entries()) { // placed by hand: only give a newly ticked piece its key
+    if (K.off.has(isl.part) || keys.some((k) => k.isl === i)) continue;
+    const ks = placeKeysIn(isl); if (ks) keys.push(...ks);
+  }
+  refreshKeys();
+}
+$('scAll').addEventListener('click', () => setScope(sec ? sec.islands.map((i) => i.part) : [], true));
+$('scNone').addEventListener('click', () => setScope(sec ? sec.islands.map((i) => i.part) : [], false));
 
 const planeLabel = (P) => {
   const t = (P.tp || P.tq) ? `, tilted ${f1(P.tp)}°/${f1(P.tq)}°` : '';
@@ -1632,7 +1685,7 @@ function addPlane() {
   const P = newPlane();
   planes.push(P);
   activeP = P;
-  K.pos = Math.min(Math.max(pos, lo), hi); K.manual = false; K.sel = null; keys = [];
+  K.pos = Math.min(Math.max(pos, lo), hi); K.manual = false; K.sel = null; K.off = new Set(); keys = [];
   savePlane();
   syncKeysUI();
   refreshKeys(true);
@@ -1651,7 +1704,7 @@ $('pAddLimb').addEventListener('click', () => { if (!S.geometry) return; K.pickN
 function resetKeys(all = true) {
   keysStale = false;
   if (!S.geometry) { keys = []; sec = null; planes = []; activeP = null; clearKeysGroup(); renderPlaneList(); return; }
-  if (all || !activeP) { activeP = newPlane(); planes = [activeP]; keys = []; } // a new model: start again with one plane
+  if (all || !activeP) { activeP = newPlane(); planes = [activeP]; keys = []; K.off = activeP.off; } // a new model: start again with one plane
   const [lo, hi] = projRange();
   K.pos = (lo + hi) / 2;
   K.manual = false;
@@ -2053,7 +2106,11 @@ function setFit(props, reshape = false) {
 }
 const numFit = (id, prop, lo, hi) => $(id).addEventListener('input', (e) => { const v = parseFloat(e.target.value); if (Number.isFinite(v)) setFit({ [prop]: Math.min(Math.max(v, lo), hi) }); });
 $('kSize').addEventListener('input', (e) => { const v = parseFloat(e.target.value); setFit({ size: Number.isFinite(v) && v > 0 ? Math.min(v, 500) : 0 }); });
-$('kStyle').addEventListener('change', (e) => setFit(e.target.value === 'plug' ? { style: 'plug', wall: Math.max(K.wall, 3) } : { style: e.target.value }, true));
+$('kStyle').addEventListener('change', (e) => {
+  const auto = !K.manual || !keys.length; // keys the app placed (or none at all) are placed again for the new shape, so a flat cut always has its pieces
+  setFit(e.target.value === 'plug' ? { style: 'plug', wall: Math.max(K.wall, 3) } : { style: e.target.value }, true);
+  if (auto) { K.manual = false; keysChanged(true); }
+});
 $('kRodMode').addEventListener('change', (e) => setFit({ rodMode: e.target.value }));
 $('kReach').addEventListener('change', (e) => setFit({ edge: e.target.value }, true));
 $('kSides').addEventListener('change', (e) => setFit({ sides: Math.min(Math.max(parseInt(e.target.value, 10) || 6, 3), 16) }));
@@ -2190,7 +2247,7 @@ function pickLimbAt(e) {
   if (!hit) return;
   const wasNew = K.pickNew;
   setPicking(false);
-  if (wasNew) { savePlane(); const NP = newPlane(); planes.push(NP); activeP = NP; } // a new plane for this limb
+  if (wasNew) { savePlane(); const NP = newPlane(); planes.push(NP); activeP = NP; K.off = NP.off; } // a new plane for this limb
   const P = hit.point;
   let n = limbAxis(P);
   if (!n) { n = hit.face.normal.clone(); toast('I couldn’t tell which way that limb points, so the plane follows the surface there. Use the tilt boxes to adjust it.', false, 7000); }
@@ -2238,8 +2295,8 @@ $('btnKeysApply').addEventListener('click', async () => {
     const oldNames = S.partNames || [];
     const f0 = S.geometry;
     // Every plane works on the pieces the one before left, all in memory: the model only changes if every plane succeeds.
-    let parts = geo.partSoups(f0).map((soup, i) => ({ soup, name: oldNames[i] || partName(i + 1), split: false }));
-    let gNow = f0, keyCount = 0, skipped = 0, uncutN = 0, planesUsed = 0;
+    let parts = geo.partSoups(f0).map((soup, i) => ({ soup, name: oldNames[i] || partName(i + 1), split: false, orig: i }));
+    let gNow = f0, keyCount = 0, skipped = 0, uncutN = 0, planesUsed = 0, realKeys = 0;
     for (let pi = 0; pi < planes.length; pi++) {
       const P = planes[pi];
       loadPlane(P);
@@ -2252,24 +2309,25 @@ $('btnKeysApply').addEventListener('click', async () => {
       if (!sec) { skipped += keys.length; continue; }
       keys.forEach(deriveKey); // make sure every key's own settings are up to date
       markClashes();
-      const use = keys.filter((k) => k.isl >= 0);
-      if (!use.length) { skipped += keys.length; continue; }
+      const inModel = keys.filter((k) => k.isl >= 0);
+      const use = inModel.filter((k) => !K.off.has(parts[sec.islands[k.isl].part]?.orig)); // pieces unticked under “Pieces to cut” are left alone
+      if (!use.length) { skipped += keys.length - inModel.length; continue; }
       if (use.some((k) => k.clash)) throw new Error(`${tag}some keys overlap each other. Move or shrink them first.`);
       if (use.some((k) => k.style === 'plug')) {
         await geo.getManifold();
         if (use.some((k) => k.style === 'plug' && geo.keySolid(keyOpts(), k).thin)) throw new Error(`${tag}a plug & socket piece is too thin once ${f1(K.wall)} mm of skin is kept around it, so the joint would be fragile. Make the skin smaller, move the plane to a thicker spot, or pick another key shape for that piece.`);
       }
-      skipped += keys.length - use.length;
+      skipped += keys.length - inModel.length;
       const keyedIdx = new Set(use.map((k) => k.isl));
       const o0 = keyOpts();
       const o = { ...o0, progress: busy, cutIslands: sec.islands.filter((_, i) => keyedIdx.has(i)), uncut: sec.islands.filter((_, i) => !keyedIdx.has(i)) };
       const local = await geo.splitPartsWithKeys(parts.map((p) => geo.transformSoup(p.soup, frame.M)), o, use);
       const res = local.map((r) => ({ ...r, soup: r.side ? geo.transformSoup(r.soup, frame.Minv) : parts[r.from].soup }));
-      parts = res.map((r) => ({ soup: r.soup, name: parts[r.from].name, split: !!r.side || parts[r.from].split }));
+      parts = res.map((r) => ({ soup: r.soup, name: parts[r.from].name, split: !!r.side || parts[r.from].split, orig: parts[r.from].orig }));
       gNow = null;
-      keyCount += use.length; planesUsed++; uncutN += sec.islands.length - keyedIdx.size;
+      keyCount += use.length; realKeys += use.filter((k) => k.style !== 'flat').length; planesUsed++; uncutN += sec.islands.length - keyedIdx.size;
     }
-    if (!keyCount) { loadPlane(mine.P); refreshKeys(true); toast('Add at least one key inside the model first.', true); return; }
+    if (!keyCount) { loadPlane(mine.P); refreshKeys(true); toast(K.off.size ? 'Nothing to cut: tick a piece the plane crosses (under “Pieces to cut”).' : 'Nothing to cut: the plane has to cross the model (and have a key in the piece).', true); return; }
     pushUndo(snap);
     // Short names: every piece the app named itself (or that was just cut) becomes Part_<number>; names you typed stay.
     const used = new Set(parts.filter((p) => !p.split && !isAutoName(p.name)).map((p) => p.name));
@@ -2285,7 +2343,7 @@ $('btnKeysApply').addEventListener('click', async () => {
     transformAll(new THREE.Matrix4(), true); // re-seat on the bed; all parts move together
     updateInfo(true);
     viewer.frame();
-    toast(`Cut done${planesUsed > 1 ? ` with ${planesUsed} planes` : ''}: the model is now ${names.length} parts (${names.join(', ')}) with ${keyCount} key${keyCount === 1 ? '' : 's'}${skipped ? ` (${skipped} outside the model skipped)` : ''}${uncutN ? `. ${uncutN} section${uncutN === 1 ? '' : 's'} without a key stayed uncut` : ''}. You can keep cutting: move the plane, place more keys and cut again.`, false, 10000);
+    toast(`Cut done${planesUsed > 1 ? ` with ${planesUsed} planes` : ''}: the model is now ${names.length} parts (${names.join(', ')}) ${realKeys ? `with ${realKeys} key${realKeys === 1 ? '' : 's'}` : 'with flat cuts, no keys'}${skipped ? ` (${skipped} outside the model skipped)` : ''}${uncutN ? `. ${uncutN} section${uncutN === 1 ? '' : 's'} left uncut (unticked, or no key)` : ''}. You can keep cutting: move the plane, place more keys and cut again.`, false, 10000);
   } catch (e) {
     console.error(e);
     planes = mine.planes; loadPlane(mine.P); refreshKeys(true); // put the planes back as they were
@@ -3438,9 +3496,12 @@ async function handleFiles(files) {
   const list = [...files];
   const models = list.filter((f) => ACCEPTED.includes(extOf(f.name)));
   const model = models[0];
-  if (models.length > 1) await loadGroup(models);
-  else if (model) await loadFile(model);
-  for (const f of list) if (IMAGE_EXT.includes(extOf(f.name))) await addLogoFile(f);
+  const sidecars = list.filter((f) => !models.includes(f)); // a .gltf's .bin (and textures) come along with it
+  const hasGltf = models.some((f) => extOf(f.name) === 'gltf');
+  if (models.length > 1) await loadGroup(models, sidecars);
+  else if (model) await loadFile(model, sidecars);
+  if (!hasGltf) for (const f of list) if (IMAGE_EXT.includes(extOf(f.name))) await addLogoFile(f); // beside a .gltf, pictures are its textures, not logos
+  if (!model && list.length && list.every((f) => extOf(f.name) === 'bin')) { toast('A .bin file is the shape data of a .gltf. Open the .gltf and the .bin together: select both at once (hold Cmd or Ctrl), or drop both on the page.', true, 9000); return; }
   if (!model && !list.some((f) => IMAGE_EXT.includes(extOf(f.name)))) toast(`Can’t open “${list[0].name}”. Supported: STL, 3MF, AMF, PLY, STEP, IGES, DXF, FBX, OBJ, BLEND, USD/USDC/USDZ, glTF/GLB, WRL, DAE.`, true);
 }
 
