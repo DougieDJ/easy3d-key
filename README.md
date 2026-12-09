@@ -26,6 +26,7 @@ Fix, resize, cut and brand your 3D models. Runs on your own computer, nothing is
 - **Cut with keys**: split a model into parts that click back together.
 - **Add logos and text**: raised or engraved, wrapped onto curved surfaces.
 - **Split into parts**: separate pieces become their own parts.
+- **Pick pieces**: files made of named objects (a game model: body, hair, weapons…) can be grouped by those objects, not by hundreds of loose bits. Tick objects in the 3D view, leave some out, export each group as its own STL.
 - **Dowel and nut holes**: add holes for your own hardware.
 - **Printable check**: find walls too thin to 3D print.
 - **Export**: STL, or a ZIP with one STL per part.

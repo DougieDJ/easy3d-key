@@ -15,30 +15,57 @@ export const ACCEPTED = ['stl', '3mf', 'amf', 'ply', 'step', 'stp', 'iges', 'igs
 
 const extOf = (name) => (name.split('.').pop() || '').toLowerCase();
 
+/** One mesh as a world-space triangle array (or null when it has no triangles). */
+function meshSoup(o) {
+  if (!o.isMesh || !o.geometry || !o.geometry.attributes.position) return null;
+  const g = o.geometry;
+  const pos = g.attributes.position;
+  const idx = g.index;
+  const triCount = idx ? idx.count / 3 : pos.count / 3;
+  if (!triCount) return null;
+  const out = new Float32Array(triCount * 9);
+  const m = o.matrixWorld;
+  const v = new THREE.Vector3();
+  for (let t = 0; t < triCount * 3; t++) {
+    const i = idx ? idx.getX(t) : t;
+    v.fromBufferAttribute(pos, i).applyMatrix4(m);
+    out[t * 3] = v.x; out[t * 3 + 1] = v.y; out[t * 3 + 2] = v.z;
+  }
+  return out;
+}
+
 /** Collect every mesh in an Object3D tree into one world-space triangle array. */
 function soupFromObject(root) {
   root.updateMatrixWorld(true);
   const chunks = [];
   let total = 0;
-  const v = new THREE.Vector3();
   root.traverse((o) => {
-    if (!o.isMesh || !o.geometry || !o.geometry.attributes.position) return;
-    const g = o.geometry;
-    const pos = g.attributes.position;
-    const idx = g.index;
-    const triCount = idx ? idx.count / 3 : pos.count / 3;
-    if (!triCount) return;
-    const out = new Float32Array(triCount * 9);
-    const m = o.matrixWorld;
-    for (let t = 0; t < triCount * 3; t++) {
-      const i = idx ? idx.getX(t) : t;
-      v.fromBufferAttribute(pos, i).applyMatrix4(m);
-      out[t * 3] = v.x; out[t * 3 + 1] = v.y; out[t * 3 + 2] = v.z;
-    }
+    const out = meshSoup(o);
+    if (!out) return;
     chunks.push(out);
     total += out.length;
   });
   return concat(chunks, total);
+}
+
+/**
+ * The same meshes, but kept apart: one { name, soup } per named object of the file (a glTF mesh made of several
+ * primitives, or several meshes sharing one name, count as one object). Returns null unless there are two or more.
+ */
+function objectsFromRoot(root) {
+  root.updateMatrixWorld(true);
+  const byName = new Map();
+  let n = 0;
+  root.traverse((o) => {
+    const out = meshSoup(o);
+    if (!out) return;
+    n++;
+    const name = (o.name || (o.parent && o.parent !== root && o.parent.name) || `Object_${n}`).trim() || `Object_${n}`;
+    if (!byName.has(name)) byName.set(name, []);
+    byName.get(name).push(out);
+  });
+  if (byName.size < 2) return null;
+  return [...byName].map(([name, chunks]) => ({ name, soup: concat(chunks, chunks.reduce((t, c) => t + c.length, 0)) }));
 }
 
 function soupFromGeometry(g) {
@@ -249,12 +276,13 @@ async function viaBlender(file, ext) {
   }
   const buf = await res.arrayBuffer();
   const gltf = await new Promise((ok, no) => new GLTFLoader().parse(buf, '', ok, no));
-  return soupFromObject(gltf.scene);
+  return { soup: soupFromObject(gltf.scene), objects: objectsFromRoot(gltf.scene) };
 }
 
 // ---------------------------------------------------------------- main entry
 /**
- * @returns {{soup: Float32Array, units: 'mm'|'m', yUp: boolean, note?: string}}
+ * @returns {{soup: Float32Array, units: 'mm'|'m', yUp: boolean, note?: string, objects?: {name: string, soup: Float32Array}[]|null}}
+ * `objects` is the same geometry kept apart per named object of the file (null for single-object files and STL etc.).
  */
 export async function loadAny(file) {
   const ext = extOf(file.name);
@@ -262,36 +290,38 @@ export async function loadAny(file) {
   if (ext === 'dwg') {
     throw new Error('DWG is Autodesk’s closed format and can’t be read here.\nIn your CAD program use “Export / Save as” → STEP (.step) or DXF, then drop that file in.');
   }
-  if (ext === 'blend') return { soup: await viaBlender(file, 'blend'), units: 'mm', yUp: false, note: 'Converted with Blender (1 Blender unit = 1 mm). Change “File units” if the size is off.' };
+  if (ext === 'blend') { const b = await viaBlender(file, 'blend'); return { soup: b.soup, objects: b.objects, units: 'mm', yUp: false, note: 'Converted with Blender (1 Blender unit = 1 mm). Change “File units” if the size is off.' }; }
 
   const buffer = await file.arrayBuffer();
   const text = () => new TextDecoder().decode(buffer);
-  let soup, units = 'mm', yUp = false, note;
+  let soup, units = 'mm', yUp = false, note, objects = null;
+  // keep the file's own objects apart as well (the merged soup is still what the app works on)
+  const scene = (root) => { objects = objectsFromRoot(root); return soupFromObject(root); };
 
   try {
     switch (ext) {
       case 'stl': soup = soupFromGeometry(new STLLoader().parse(buffer)); break;
       case 'ply': soup = loadPly(buffer); break;
-      case 'obj': soup = soupFromObject(new OBJLoader().parse(text())); yUp = false; break;
-      case '3mf': soup = soupFromObject(new ThreeMFLoader().parse(buffer)); break;
-      case 'amf': soup = soupFromObject(new AMFLoader().parse(buffer)); break;
-      case 'fbx': soup = soupFromObject(new FBXLoader().parse(buffer, '')); yUp = true; break;
+      case 'obj': soup = scene(new OBJLoader().parse(text())); yUp = false; break;
+      case '3mf': soup = scene(new ThreeMFLoader().parse(buffer)); break;
+      case 'amf': soup = scene(new AMFLoader().parse(buffer)); break;
+      case 'fbx': soup = scene(new FBXLoader().parse(buffer, '')); yUp = true; break;
       case 'glb': case 'gltf': {
         const data = ext === 'gltf' ? text() : buffer;
         const gltf = await new Promise((ok, no) => new GLTFLoader().parse(data, '', ok, no));
-        soup = soupFromObject(gltf.scene); yUp = true; units = 'm';
+        soup = scene(gltf.scene); yUp = true; units = 'm';
         break;
       }
       case 'usd': case 'usdc': case 'usda': case 'usdz': {
         const group = new USDLoader().parse(buffer);
-        soup = soupFromObject(group); yUp = true; units = 'm';
+        soup = scene(group); yUp = true; units = 'm';
         break;
       }
       case 'step': case 'stp': case 'iges': case 'igs': soup = await loadCad(buffer, ext); break;
       case 'dxf': soup = loadDxf(text()); break;
       case 'dae': { // COLLADA: the loader already turns the file's own units into metres and its up axis into Y-up
         const dae = new ColladaLoader().parse(text(), '');
-        soup = soupFromObject(dae.scene); yUp = true; units = 'm';
+        soup = scene(dae.scene); yUp = true; units = 'm';
         note = 'Read as COLLADA (colours and textures ignored). If the size or direction is off, change “File units” or use the Rotate buttons.';
         break;
       }
@@ -305,11 +335,11 @@ export async function loadAny(file) {
     // Last resort for the formats Blender understands well
     if (['usd', 'usdc', 'usda', 'usdz', 'fbx', 'obj', 'ply', 'glb', 'gltf'].includes(ext)) {
       try {
-        const s = await viaBlender(file, ext);
-        return { soup: s, units: ['usd', 'usdc', 'usda', 'usdz'].includes(ext) ? 'm' : 'mm', yUp: false, note: 'Converted with Blender' };
+        const b = await viaBlender(file, ext);
+        return { soup: b.soup, objects: b.objects, units: ['usd', 'usdc', 'usda', 'usdz'].includes(ext) ? 'm' : 'mm', yUp: false, note: 'Converted with Blender' };
       } catch (e2) { /* fall through to original error */ }
     }
     throw err;
   }
-  return { soup, units, yUp, note };
+  return { soup, units, yUp, note, objects };
 }

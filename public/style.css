@@ -98,7 +98,7 @@ body.resizing * { cursor: inherit !important; }
 .dimlbl { position: absolute; pointer-events: none; transform: translate(-50%, -50%);
   font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 9px; background: rgba(20,23,28,.85);
   border: 1px solid var(--line); color: #ffd166; white-space: nowrap; display: none; }
-#placeBanner, #measureBanner { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); background: var(--accent2);
+#placeBanner, #measureBanner, #pickBanner { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); background: var(--accent2);
   padding: 6px 14px; border-radius: 16px; font-weight: 600; pointer-events: none; }
 
 .vp { display: flex; flex-direction: column; position: relative; }
@@ -124,7 +124,7 @@ body.resizing * { cursor: inherit !important; }
 #dropOverlay { position: fixed; inset: 0; z-index: 50; background: rgba(76,154,255,.18);
   border: 3px dashed var(--accent); display: flex; align-items: center; justify-content: center;
   font-size: 22px; font-weight: 600; pointer-events: none; }
-#dropOverlay[hidden], #busy[hidden], #toast[hidden], #placeBanner[hidden], #measureBanner[hidden], [hidden] { display: none !important; }
+#dropOverlay[hidden], #busy[hidden], #toast[hidden], #placeBanner[hidden], #measureBanner[hidden], #pickBanner[hidden], [hidden] { display: none !important; }
 #busy { position: fixed; inset: 0; z-index: 60; background: rgba(10,12,16,.6); display: flex; gap: 12px;
   align-items: center; justify-content: center; font-size: 15px; }
 .spinner { width: 20px; height: 20px; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: sp .8s linear infinite; }
@@ -280,3 +280,26 @@ label.rng .rngv b { min-width: 58px; text-align: right; color: var(--text); font
 #pList li .pc.warn { color: var(--warn); }
 #pList li .pc.ok { color: var(--ok); }
 #pList li.more { cursor: default; color: var(--muted); justify-content: center; }
+
+/* Pick pieces: choose which of the file's own objects go into each exported piece */
+#pPick .small { margin: 0 0 8px; line-height: 1.4; }
+#pPick .row { margin: 6px 0; align-items: center; gap: 6px; }
+#pPick input[type=text] { flex: 1; min-width: 0; }
+#pkList, #pkParts { list-style: none; margin: 6px 0; padding: 0; }
+#pkList { max-height: 240px; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+#pkList li { display: flex; align-items: center; gap: 8px; padding: 4px 8px; cursor: pointer; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+#pkList li:last-child { border-bottom: 0; }
+#pkList li:hover, #pkList li.hov { background: #232b38; }
+#pkList li.used { opacity: .55; cursor: default; }
+#pkList li input { width: auto; margin: 0; flex: none; }
+#pkList li .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pkList li .tri { color: var(--muted); font-size: 11px; flex: none; }
+.sw { width: 11px; height: 11px; border-radius: 3px; flex: none; display: inline-block; border: 1px solid rgba(255,255,255,.25); }
+#pkParts li { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 4px; background: var(--panel2); }
+#pkParts li input { flex: 1; min-width: 0; padding: 3px 6px; }
+#pkParts li .tri { color: var(--muted); font-size: 11px; flex: none; }
+#pkParts li button { padding: 2px 8px; }
+body.picking #btnRepair, body.picking #btnSplit, body.picking #btnPick { opacity: .4; pointer-events: none; }
+body.picking #pParts, body.picking #pCrop, body.picking #pLogos { opacity: .4; pointer-events: none; }
+#pickTip { position: absolute; pointer-events: none; z-index: 5; background: rgba(20,23,28,.92); border: 1px solid var(--line); color: var(--text);
+  padding: 3px 8px; border-radius: 6px; font-size: 12px; white-space: nowrap; }

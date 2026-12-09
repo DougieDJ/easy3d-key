@@ -20,7 +20,13 @@ const S = {
   name: null, geometry: null, mesh: null, units: 'mm', analysis: null,
   previewMesh: null, previewing: false,
   hidden: [], // parts the user has put out of sight: { name, soup }. They are not in S.geometry, so cutting and keys never touch them.
+  objects: null, // the file's own named objects, kept apart: { name, soup, part }. Null for files that are a single mesh.
+  srcName: null, picked: false,
 };
+
+// Pick pieces: choose which of the file's own objects go together into each exported piece (the 3D view shows one mesh per object)
+const Pk = { on: false, group: new THREE.Group(), meshes: [], sel: new Set(), parts: [], hover: -1, keepLeft: false, labels: [] };
+viewer.world.add(Pk.group);
 
 // Printable check (thin walls): results of the last check, the red / orange overlay, and whether we are busy
 const Th = { minT: 0.4, shells: null, group: new THREE.Group(), working: false, note: '' };
@@ -117,6 +123,7 @@ function updateInfo(full = false) {
   rb.classList.toggle('warn', !a.watertight);
   rb.textContent = a.watertight ? 'Repair model' : `Repair model (${probs} problems)`;
   syncSplit();
+  syncPick();
 }
 
 function installGeometry(g) {
@@ -151,6 +158,10 @@ function transformAll(M, bed = true) {
   }
   // parts that are hidden stay in step with the rest (same scale, same move)
   if (S.hidden.length && !total.equals(new THREE.Matrix4())) S.hidden = S.hidden.map((h) => ({ name: h.name, soup: geo.transformSoup(h.soup, total) }));
+  if (S.objects && !total.equals(new THREE.Matrix4())) { // the file's objects stay in step too, so “Pick pieces” still lines up after a resize or turn
+    S.objects = S.objects.map((o) => ({ ...o, soup: geo.transformSoup(o.soup, total) }));
+    if (Pk.on) pkBuild();
+  }
   if (!total.equals(new THREE.Matrix4())) weaponTransform(total); // the marked grip line follows the model
   if (!total.equals(new THREE.Matrix4())) hwTransform(total); // and so do the dowel / nut holes
   g.computeBoundingBox();
@@ -173,7 +184,9 @@ async function loadFile(file) {
     busy('Preparing mesh…');
     await paint();
     setModel(file.name, r);
-    if (r.note) toast(r.note, false, 3000);
+    const hint = S.objects ? `This file holds ${S.objects.length} separate objects. To export them as a few pieces (the person, each weapon…) instead of one lump or hundreds of loose bits, press “Pick pieces” in the top bar.` : '';
+    const msg = [r.note, hint].filter(Boolean).join('\n');
+    if (msg) toast(msg, false, hint ? 10000 : 3000);
   } catch (e) {
     console.error(e);
     toast(e.message || String(e), true, 9000);
@@ -208,6 +221,8 @@ async function loadGroup(files) {
     measure.clear(); measure.setOn(false);
     logos.clear();
     cropUndo.length = 0; refreshUndo();
+    if (Pk.on) pkClose();
+    S.objects = null; S.picked = false;
     S.name = 'group'; S.units = 'mm'; $('units').value = 'mm';
     installGeometry(geo.geometryFromParts(soups));
     S.partNames = names; S.group = true; S.hidden = []; partSel = 0;
@@ -403,8 +418,10 @@ $('partAlign').addEventListener('click', () => {
 });
 $('partUndo').addEventListener('click', () => undo());
 
-function setModel(name, { soup, units, yUp }) {
+function setModel(name, { soup, units, yUp, objects }) {
   invalidatePreview();
+  if (Pk.on) pkClose();
+  S.objects = null; S.picked = false; S.srcName = name;
   measure.clear(); measure.setOn(false);
   logos.clear();
   cropUndo.length = 0;
@@ -421,6 +438,13 @@ function setModel(name, { soup, units, yUp }) {
   if (!g.index.count) throw new Error('No usable triangles in this file.');
   installGeometry(g);
   if (yUp) { g.applyMatrix4(new THREE.Matrix4().makeRotationX(Math.PI / 2)); }
+  if (objects && objects.length > 1) { // same scale and turn as the merged model; transformAll below seats them on the bed with it
+    const rotX = new THREE.Matrix4().makeRotationX(Math.PI / 2);
+    S.objects = objects.map((o) => {
+      if (k !== 1) for (let i = 0; i < o.soup.length; i++) o.soup[i] *= k;
+      return { name: o.name, soup: yUp ? geo.transformSoup(o.soup, rotX) : o.soup, part: -1 };
+    });
+  }
   transformAll(new THREE.Matrix4(), true);
   updateInfo(true);
   // Sanity-check the size: many formats (glTF, USD, FBX) store metres/centimetres and models are often authored in other units.
@@ -438,6 +462,289 @@ function setModel(name, { soup, units, yUp }) {
   renderLogoList();
   renderLogoProps();
   viewer.frame([-1, -1.2, 0.9]);
+}
+
+
+// ------------------------------------------------------------------ Pick pieces (the file's own objects -> exported pieces)
+const PK_ON = 0x4c9aff, PK_OFF = 0x59616f;
+const PK_COL = [0xffc58a, 0x9be3a8, 0xc3b2ff, 0xff9fb0, 0x8fd6ff, 0xffe27a, 0xdba0ff, 0x7fe8cf];
+const hexCss = (h) => '#' + h.toString(16).padStart(6, '0');
+const catSoups = (list) => { const out = new Float32Array(list.reduce((n, a) => n + a.length, 0)); let o = 0; for (const a of list) { out.set(a, o); o += a.length; } return out; };
+const fileSafe = (n) => String(n || '').replace(/[\\/:*?"<>|]+/g, '_').trim().replace(/\s+/g, '_');
+const triCount = (o) => o.soup.length / 9;
+
+/** Drop the start the names share (13016_GongBenWuZang_ …) so the list is readable; the full name stays in the tooltip. */
+function shortNames(names) {
+  const tok = names.map((n) => n.split('_'));
+  let best = 0;
+  for (let k = Math.max(...tok.map((t) => t.length)) - 1; k >= 1; k--) {
+    const cnt = new Map();
+    for (const t of tok) if (t.length > k) { const key = t.slice(0, k).join('_'); cnt.set(key, (cnt.get(key) || 0) + 1); }
+    const top = Math.max(0, ...cnt.values());
+    if (top >= 2 && top >= names.length * 0.6) { best = k; break; }
+  }
+  if (!best) return names.slice();
+  const cnt = new Map();
+  for (const t of tok) if (t.length > best) { const key = t.slice(0, best).join('_'); cnt.set(key, (cnt.get(key) || 0) + 1); }
+  const common = [...cnt].sort((a, b) => b[1] - a[1])[0][0];
+  return names.map((n) => (n.startsWith(common + '_') && n.length > common.length + 1 ? n.slice(common.length + 1) : n));
+}
+
+function pkColor(i) {
+  const o = S.objects[i];
+  if (o.part >= 0) return PK_COL[o.part % PK_COL.length];
+  return Pk.sel.has(i) ? PK_ON : PK_OFF;
+}
+function pkPaint() {
+  Pk.meshes.forEach((m, i) => {
+    m.material.color.setHex(pkColor(i));
+    m.material.emissive.setHex(i === Pk.hover ? 0x3a4660 : 0x000000);
+  });
+  viewer.requestRender();
+}
+/** One mesh per object, so each can be coloured and clicked on its own. */
+function pkBuild() {
+  for (const m of Pk.meshes) { Pk.group.remove(m); m.geometry.disposeBoundsTree?.(); m.geometry.dispose(); m.material.dispose(); }
+  Pk.meshes = S.objects.map((o) => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(o.soup, 3));
+    try { g.computeBoundsTree(); } catch (e) { console.warn('pick BVH failed', e); }
+    const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0.1, side: THREE.DoubleSide, flatShading: true }));
+    Pk.group.add(m);
+    return m;
+  });
+  pkPaint();
+}
+const pkFree = () => S.objects.map((o, i) => (o.part < 0 ? i : -1)).filter((i) => i >= 0);
+
+function pkRender() {
+  const n = S.objects.length, free = pkFree();
+  $('pkCount').textContent = `${Pk.sel.size} of ${free.length} ticked`;
+  const ul = $('pkList');
+  ul.textContent = '';
+  S.objects.forEach((o, i) => {
+    const li = document.createElement('li');
+    const used = o.part >= 0;
+    li.className = (used ? 'used ' : '') + (i === Pk.hover ? 'hov' : '');
+    li.title = used ? `${o.name}: already in the piece “${Pk.parts[o.part].name}”` : o.name;
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !used && Pk.sel.has(i); cb.disabled = used;
+    const sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = hexCss(pkColor(i));
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = Pk.labels[i];
+    const tr = document.createElement('span'); tr.className = 'tri'; tr.textContent = used ? Pk.parts[o.part].name : `${triCount(o).toLocaleString()} tris`;
+    li.append(cb, sw, nm, tr);
+    li.addEventListener('click', (e) => { if (e.target === cb) e.preventDefault(); pkToggle(i); });
+    li.addEventListener('mouseenter', () => { Pk.hover = i; pkPaint(); li.classList.add('hov'); });
+    li.addEventListener('mouseleave', () => { Pk.hover = -1; pkPaint(); li.classList.remove('hov'); });
+    ul.appendChild(li);
+  });
+  const pl = $('pkParts');
+  pl.textContent = '';
+  Pk.parts.forEach((p, pi) => {
+    const cnt = S.objects.filter((o) => o.part === pi).length;
+    const li = document.createElement('li');
+    const sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = hexCss(PK_COL[pi % PK_COL.length]);
+    const inp = document.createElement('input'); inp.type = 'text'; inp.value = p.name; inp.spellcheck = false;
+    inp.addEventListener('change', () => { p.name = pkUniqueName(inp.value, pi); inp.value = p.name; pkRender(); });
+    const tr = document.createElement('span'); tr.className = 'tri'; tr.textContent = `${cnt} object${cnt === 1 ? '' : 's'}`;
+    const x = document.createElement('button'); x.className = 'btn sm'; x.textContent = '×'; x.title = 'Take this piece apart again: its objects go back to the list, ticked';
+    x.addEventListener('click', () => pkRemovePart(pi));
+    li.append(sw, inp, tr, x);
+    pl.appendChild(li);
+  });
+  $('pkNone2').hidden = Pk.parts.length > 0;
+  const left = free.length;
+  $('pkLeftRow').hidden = !(Pk.parts.length && left);
+  if (Pk.parts.length && left) {
+    const names = free.slice(0, 4).map((i) => Pk.labels[i]).join(', ') + (left > 4 ? ` … +${left - 4}` : '');
+    $('pkLeftTxt').textContent = `Also export the ${left} left-over object${left === 1 ? '' : 's'} together as one piece “Leftovers”. (Otherwise they are left out: ${names}.)`;
+  }
+  $('pkLeft').checked = Pk.keepLeft;
+  $('pkMake').disabled = Pk.sel.size === 0;
+  $('pkUse').disabled = Pk.parts.length === 0;
+  $('pkUse').textContent = Pk.parts.length ? `Use ${Pk.parts.length} piece${Pk.parts.length === 1 ? '' : 's'}${Pk.keepLeft && left ? ' + leftovers' : ''}` : 'Use these pieces';
+  const nameBox = $('pkName');
+  if (document.activeElement !== nameBox) nameBox.placeholder = Pk.sel.size === 1 ? Pk.labels[[...Pk.sel][0]] : partName(Pk.parts.length + 1);
+  pkPaint();
+}
+
+function pkUniqueName(raw, skip = -1) {
+  const base = fileSafe(raw) || partName(Pk.parts.length + 1);
+  const taken = new Set(Pk.parts.filter((_, i) => i !== skip).map((p) => p.name.toLowerCase()));
+  taken.add('leftovers_reserved');
+  let n = base, k = 2;
+  while (taken.has(n.toLowerCase())) n = `${base}_${k++}`;
+  return n;
+}
+function pkToggle(i) {
+  const o = S.objects[i];
+  if (o.part >= 0) { toast(`“${Pk.labels[i]}” is already in the piece “${Pk.parts[o.part].name}”. Press × next to that piece to take it apart again.`, false, 3500); return; }
+  if (Pk.sel.has(i)) Pk.sel.delete(i); else Pk.sel.add(i);
+  pkRender();
+}
+function pkSetSel(fn) {
+  S.objects.forEach((o, i) => { if (o.part < 0) { const v = fn(i, Pk.sel.has(i)); if (v) Pk.sel.add(i); else Pk.sel.delete(i); } });
+  pkRender();
+}
+function pkMake() {
+  const idx = [...Pk.sel].filter((i) => S.objects[i].part < 0);
+  if (!idx.length) { toast('Tick at least one object first (click it in the 3D view or in the list).', true, 4000); return; }
+  const typed = $('pkName').value.trim();
+  const name = pkUniqueName(typed || (idx.length === 1 ? Pk.labels[idx[0]] : partName(Pk.parts.length + 1)));
+  const pi = Pk.parts.length;
+  Pk.parts.push({ name });
+  for (const i of idx) S.objects[i].part = pi;
+  Pk.sel.clear();
+  $('pkName').value = '';
+  pkRender();
+}
+function pkRemovePart(pi) {
+  S.objects.forEach((o, i) => { if (o.part === pi) { o.part = -1; Pk.sel.add(i); } else if (o.part > pi) o.part--; });
+  Pk.parts.splice(pi, 1);
+  pkRender();
+}
+
+function pkOpen() {
+  if (!S.objects) return;
+  invalidatePreview();
+  measure.clear(); measure.setOn(false);
+  Pk.on = true;
+  Pk.labels = shortNames(S.objects.map((o) => o.name));
+  S.objects.forEach((o) => { o.part = -1; });
+  Pk.sel = new Set(S.objects.map((_, i) => i)); // the whole model starts highlighted
+  Pk.parts = []; Pk.keepLeft = false; Pk.hover = -1;
+  if (S.mesh) S.mesh.visible = false;
+  logos.setVisible(false);
+  document.body.classList.add('picking');
+  $('pPick').hidden = false; $('pickBanner').hidden = false;
+  $('pkName').value = ''; $('pkFind').value = '';
+  $('left').scrollTop = 0;
+  pkBuild(); pkRender(); syncPick();
+}
+function pkClose() {
+  Pk.on = false; Pk.hover = -1;
+  for (const m of Pk.meshes) { Pk.group.remove(m); m.geometry.disposeBoundsTree?.(); m.geometry.dispose(); m.material.dispose(); }
+  Pk.meshes = [];
+  if (S.objects) S.objects.forEach((o) => { o.part = -1; });
+  if (S.mesh) S.mesh.visible = true;
+  logos.setVisible(true);
+  document.body.classList.remove('picking');
+  $('pPick').hidden = true; $('pickBanner').hidden = true; $('pickTip').hidden = true;
+  viewer.el.main.style.cursor = '';
+  syncPick();
+  viewer.requestRender();
+}
+function syncPick() {
+  const b = $('btnPick');
+  b.hidden = !S.objects;
+  if (!S.objects) return;
+  b.textContent = S.picked ? 'Pick pieces again' : `Pick pieces (${S.objects.length} objects)`;
+  b.classList.toggle('accent', !S.picked);
+}
+
+/** Back to the whole file as one merged model (used when picking again after pieces were already made). */
+function pkShowWhole() {
+  invalidatePreview();
+  measure.clear(); measure.setOn(false);
+  logos.clear();
+  cropUndo.length = 0; refreshUndo();
+  S.partNames = null; S.hidden = []; S.group = false; S.name = S.srcName; partSel = 0;
+  weaponReset(); hwReset();
+  installGeometry(geo.geometryFromSoup(catSoups(S.objects.map((o) => o.soup))));
+  transformAll(new THREE.Matrix4(), false);
+  updateInfo(true);
+  renderLogoList(); renderLogoProps();
+}
+
+async function pkApply() {
+  if (!Pk.parts.length) return;
+  const soups = [], names = [];
+  Pk.parts.forEach((p, pi) => { soups.push(catSoups(S.objects.filter((o) => o.part === pi).map((o) => o.soup))); names.push(p.name); });
+  const free = pkFree();
+  let kept = 0;
+  if (Pk.keepLeft && free.length) {
+    kept = free.length;
+    soups.push(catSoups(free.map((i) => S.objects[i].soup)));
+    let n = 'Leftovers', k = 2;
+    while (names.some((x) => x.toLowerCase() === n.toLowerCase())) n = `Leftovers_${k++}`;
+    names.push(n);
+  }
+  const leftOut = Pk.keepLeft ? [] : free.map((i) => Pk.labels[i]);
+  const snap = snapshot();
+  pushUndo(snap);
+  pkClose();
+  installGeometry(geo.geometryFromParts(soups));
+  S.partNames = names; S.group = false; S.hidden = []; S.picked = true; partSel = 0;
+  S.name = names.length === 1 ? names[0] : S.srcName;
+  weaponReset(); hwReset();
+  transformAll(new THREE.Matrix4(), true); // re-seat the chosen pieces on the bed together
+  updateInfo(true);
+  renderLogoList(); renderLogoProps();
+  viewer.frame([-1, -1.2, 0.9]);
+  toast(`Made ${names.length} piece${names.length === 1 ? '' : 's'}: ${names.join(', ')}.${kept ? ` The ${kept} left-over objects are in “${names[names.length - 1]}”.` : ''}${leftOut.length ? `\nLeft out of the export: ${leftOut.slice(0, 6).join(', ')}${leftOut.length > 6 ? ` … +${leftOut.length - 6} more` : ''}.` : ''}\nNothing was repaired or changed. Export gives one STL per piece in a ZIP. “Pick pieces again” (top bar) starts over, Undo goes back to the whole file.`, false, 14000);
+}
+
+$('btnPick').addEventListener('click', async () => {
+  if (!S.objects) return;
+  if (S.picked && !(await askUser('Start picking again from the file’s original objects? The pieces you have now (and anything done to them since: repair, cuts, logos…) are dropped.', 'Start again', 'Keep what I have'))) return;
+  if (S.picked || S.cut || S.hidden.length) pkShowWhole();
+  pkOpen();
+});
+$('pkAll').addEventListener('click', () => pkSetSel(() => true));
+$('pkNone').addEventListener('click', () => pkSetSel(() => false));
+$('pkInv').addEventListener('click', () => pkSetSel((i, on) => !on));
+const pkFind = (v) => { const q = $('pkFind').value.trim().toLowerCase(); if (!q) { toast('Type part of a name first, e.g. Hair.', true, 3000); return; } let n = 0; pkSetSel((i, on) => (S.objects[i].name.toLowerCase().includes(q) ? (n++, v) : on)); if (!n) toast(`No object has “${q}” in its name.`, true, 3000); };
+$('pkFindOn').addEventListener('click', () => pkFind(true));
+$('pkFindOff').addEventListener('click', () => pkFind(false));
+$('pkFind').addEventListener('keydown', (e) => { if (e.key === 'Enter') pkFind(true); });
+$('pkMake').addEventListener('click', pkMake);
+$('pkName').addEventListener('keydown', (e) => { if (e.key === 'Enter') pkMake(); });
+$('pkLeft').addEventListener('change', (e) => { Pk.keepLeft = e.target.checked; pkRender(); });
+$('pkUse').addEventListener('click', () => pkApply());
+$('pkCancel').addEventListener('click', () => { pkClose(); });
+
+// click an object in the 3D view to tick / untick it; hovering names it
+function pkObjectAt(e) {
+  const rc = viewer.pickRay(e.clientX, e.clientY);
+  rc.firstHitOnly = true;
+  const hit = rc.intersectObjects(Pk.meshes, false)[0];
+  return hit ? Pk.meshes.indexOf(hit.object) : -1;
+}
+{
+  const w = $('mainWrap');
+  let pd = null, hoverRaf = 0, last = null;
+  w.addEventListener('pointerdown', (e) => { if (Pk.on && e.button === 0 && !e.target.closest('#mainTools')) pd = { x: e.clientX, y: e.clientY, moved: false }; });
+  w.addEventListener('pointermove', (e) => {
+    if (!Pk.on) return;
+    if (pd) { if (Math.hypot(e.clientX - pd.x, e.clientY - pd.y) > 4) pd.moved = true; $('pickTip').hidden = true; return; }
+    last = { x: e.clientX, y: e.clientY };
+    if (hoverRaf) return;
+    hoverRaf = requestAnimationFrame(() => {
+      hoverRaf = 0;
+      if (!Pk.on || !last) return;
+      const i = pkObjectAt({ clientX: last.x, clientY: last.y });
+      const tip = $('pickTip');
+      viewer.el.main.style.cursor = i >= 0 ? 'pointer' : '';
+      if (i !== Pk.hover) {
+        Pk.hover = i; pkPaint();
+        document.querySelectorAll('#pkList li').forEach((li, k) => li.classList.toggle('hov', k === i));
+        if (i >= 0) document.querySelectorAll('#pkList li')[i]?.scrollIntoView({ block: 'nearest' });
+      }
+      if (i >= 0) {
+        const r = w.getBoundingClientRect(), o = S.objects[i];
+        tip.textContent = o.part >= 0 ? `${Pk.labels[i]} · in “${Pk.parts[o.part].name}”` : `${Pk.labels[i]} · ${Pk.sel.has(i) ? 'ticked' : 'not ticked'}`;
+        tip.style.left = Math.min(last.x - r.left + 14, r.width - 220) + 'px'; tip.style.top = (last.y - r.top + 16) + 'px';
+        tip.hidden = false;
+      } else tip.hidden = true;
+    });
+  });
+  w.addEventListener('pointerleave', () => { if (Pk.on) { $('pickTip').hidden = true; if (Pk.hover >= 0) { Pk.hover = -1; pkPaint(); } } });
+  window.addEventListener('pointerup', (e) => {
+    if (!pd) return;
+    const click = !pd.moved; pd = null;
+    if (!Pk.on || !click || !w.contains(e.target)) return;
+    const i = pkObjectAt(e);
+    if (i >= 0) pkToggle(i);
+  });
 }
 
 // ------------------------------------------------------------------ size controls
@@ -2948,7 +3255,7 @@ $('hwCut').addEventListener('click', cutHardwareHoles);
 const wrap = $('mainWrap');
 let down = null, drag = null, mdrag = null;
 wrap.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0 || e.target.closest('#mainTools')) return;
+  if (e.button !== 0 || e.target.closest('#mainTools') || Pk.on) return; // while picking pieces the click only ticks objects (see pkPointer…)
   down = { x: e.clientX, y: e.clientY, moved: false };
   if (measure.on) {
     const i = measure.markerAt(e);
@@ -3097,6 +3404,7 @@ async function exportParts() {
 
 async function exportStl() {
   if (!S.geometry) return;
+  if (Pk.on) { toast('You are picking pieces. Press “Use these pieces” (left) first, or Cancel to export the whole model.', true, 6000); return; }
   if (cropActive()) { toast('You have a crop that isn’t applied yet. Click “Apply crop” (or Reset) before exporting.', true); return; }
   if (S.cut || S.hidden.length) { await exportParts(); return; }
   const suggested = cleanBase(S.name) + '.stl';
