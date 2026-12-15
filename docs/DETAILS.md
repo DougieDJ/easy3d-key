@@ -25,8 +25,8 @@ The complete reference for every feature. For the short version, see the [README
 - **Preview final result** shows the merged model; **Export STL** writes a binary STL (raised logos merged in, engraved logos cut out).
 
 ## Formats
-STL, 3MF, AMF, PLY, STEP/STP, IGES/IGS, OBJ, FBX, glTF/GLB, USD/USDC/USDA/USDZ, WRL/WRZ (VRML 1 and 2: shapes only, colours are ignored, read as Y-up), DAE (COLLADA: shapes only; the file's own units and up direction are used), DXF (3D mesh faces only).
-BLEND (and a fallback for tricky USD/FBX) uses Blender if installed. **DWG cannot be read** (closed Autodesk format):
+STL, 3MF, AMF, PLY, STEP/STP, IGES/IGS, OBJ, FBX, glTF/GLB, USD/USDC/USDA/USDZ, WRL/WRZ (VRML 1 and 2: shapes only, colours are ignored, read as Y-up), DAE (COLLADA: shapes only; the file's own units and up direction are used), DXF (3D mesh faces only), ABC (Alembic: converted with Blender, first frame, read as centimetres).
+BLEND, ABC (and a fallback for tricky USD/FBX) uses Blender if installed. **DWG cannot be read** (closed Autodesk format):
 export STEP or DXF from your CAD program instead.
 
 **Layout:** the left panel is wide enough to read comfortably; the Top / Side / Bottom views sit in the top right corner of the 3D view as three 50 px thumbnails. Press the small ⤢ button beside them to expand them, ⤡ to shrink them again (the choice is remembered).

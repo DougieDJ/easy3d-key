@@ -27,7 +27,7 @@
     <button id="btnPick" class="btn" hidden title="This file is made of several named objects (body, hair, weapons…). Choose which of them go together into each exported piece, and which are left out, without breaking the model into hundreds of loose bits.">Pick pieces</button>
     <button id="btnSplit" class="btn" hidden title="This model is made of several separate objects that don’t touch. Split them into parts in one go: each becomes its own part (own colour, own STL in the export ZIP), and you can still cut them with keys afterwards.">Split into parts</button>
     <input id="fileInput" type="file" hidden multiple
-      accept=".stl,.3mf,.amf,.ply,.step,.stp,.iges,.igs,.dxf,.dwg,.fbx,.obj,.blend,.usd,.usdc,.usda,.usdz,.gltf,.bin,.glb,.wrl,.wrz,.dae">
+      accept=".stl,.3mf,.amf,.ply,.step,.stp,.iges,.igs,.dxf,.dwg,.fbx,.obj,.blend,.usd,.usdc,.usda,.usdz,.gltf,.bin,.glb,.wrl,.wrz,.dae,.abc">
     <span id="fileName" class="muted">No file loaded – drop one anywhere</span>
     <span class="spacer"></span>
     <label class="chk"><input type="checkbox" id="optSmooth"> Smooth shading</label>
@@ -600,7 +600,7 @@
 
     <section class="panel">
       <h3>Supported files</h3>
-      <p class="hint small">STL · 3MF · AMF · PLY · STEP · IGES · OBJ · FBX · glTF/GLB (a .gltf: select its .bin too) · USD/USDC/USDZ · DXF (mesh) · BLEND (needs Blender). DWG can’t be read – export it from your CAD as STEP or DXF.</p>
+      <p class="hint small">STL · 3MF · AMF · PLY · STEP · IGES · OBJ · FBX · glTF/GLB (a .gltf: select its .bin too) · USD/USDC/USDZ · DXF (mesh) · BLEND and Alembic .abc (need Blender). DWG can’t be read – export it from your CAD as STEP or DXF.</p>
     </section>
   </aside>
 

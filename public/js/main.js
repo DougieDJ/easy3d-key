@@ -3502,7 +3502,7 @@ async function handleFiles(files) {
   else if (model) await loadFile(model, sidecars);
   if (!hasGltf) for (const f of list) if (IMAGE_EXT.includes(extOf(f.name))) await addLogoFile(f); // beside a .gltf, pictures are its textures, not logos
   if (!model && list.length && list.every((f) => extOf(f.name) === 'bin')) { toast('A .bin file is the shape data of a .gltf. Open the .gltf and the .bin together: select both at once (hold Cmd or Ctrl), or drop both on the page.', true, 9000); return; }
-  if (!model && !list.some((f) => IMAGE_EXT.includes(extOf(f.name)))) toast(`Can’t open “${list[0].name}”. Supported: STL, 3MF, AMF, PLY, STEP, IGES, DXF, FBX, OBJ, BLEND, USD/USDC/USDZ, glTF/GLB, WRL, DAE.`, true);
+  if (!model && !list.some((f) => IMAGE_EXT.includes(extOf(f.name)))) toast(`Can’t open “${list[0].name}”. Supported: STL, 3MF, AMF, PLY, STEP, IGES, DXF, FBX, OBJ, BLEND, USD/USDC/USDZ, glTF/GLB, WRL, DAE, ABC.`, true);
 }
 
 let dragDepth = 0;

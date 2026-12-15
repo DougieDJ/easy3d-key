@@ -60,7 +60,7 @@ A **plane** is a flat cut. A **key** is a joint that is added on both sides of t
 - **Made a mistake?** Almost everything has an **Undo**.
 
 ## Files it opens
-STL, 3MF, AMF, PLY, STEP, IGES, OBJ, FBX, glTF/GLB, USD, WRL, DAE, DXF (and BLEND if Blender is installed). DWG can't be read: export STEP or DXF instead.
+STL, 3MF, AMF, PLY, STEP, IGES, OBJ, FBX, glTF/GLB, USD, WRL, DAE, DXF (and BLEND or Alembic .abc if Blender is installed). DWG can't be read: export STEP or DXF instead.
 
 ## Want every detail?
 See the [full details](docs/DETAILS.md) for every button and option.

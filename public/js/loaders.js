@@ -11,7 +11,7 @@ import { ColladaLoader } from 'three/addons/loaders/ColladaLoader.js';
 import { parseVrml, vrmlText } from './vrml.js';
 
 export const ACCEPTED = ['stl', '3mf', 'amf', 'ply', 'step', 'stp', 'iges', 'igs', 'dxf', 'dwg', 'fbx', 'obj',
-  'blend', 'usd', 'usdc', 'usda', 'usdz', 'gltf', 'glb', 'wrl', 'wrz', 'dae'];
+  'blend', 'usd', 'usdc', 'usda', 'usdz', 'gltf', 'glb', 'wrl', 'wrz', 'dae', 'abc'];
 
 const extOf = (name) => (name.split('.').pop() || '').toLowerCase();
 
@@ -318,6 +318,8 @@ export async function loadAny(file, sidecars = []) {
     throw new Error('DWG is Autodesk’s closed format and can’t be read here.\nIn your CAD program use “Export / Save as” → STEP (.step) or DXF, then drop that file in.');
   }
   if (ext === 'blend') { const b = await viaBlender(file, 'blend'); return { soup: b.soup, objects: b.objects, units: 'mm', yUp: false, note: 'Converted with Blender (1 Blender unit = 1 mm). Change “File units” if the size is off.' }; }
+  // Alembic (.abc) has no JavaScript reader, so Blender converts it. Its files carry no units; centimetres suits the usual character/prop exports.
+  if (ext === 'abc') { const b = await viaBlender(file, 'abc'); return { soup: b.soup, objects: b.objects, units: 'cm', yUp: false, note: 'Alembic converted with Blender, read as centimetres (first frame if animated). Change “File units” if the size is off.' }; }
 
   const buffer = await file.arrayBuffer();
   const text = () => new TextDecoder().decode(buffer);
