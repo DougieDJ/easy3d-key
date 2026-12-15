@@ -1262,6 +1262,23 @@ function autoPlace() {
   K.manual = false;
 }
 
+/** A flat cut needs no key, but the cutter works from "a key in each piece": give every ticked piece the plane crosses that has none a marker-only flat key. */
+function addFlatMarkers(list, section, off) {
+  if (!section) return 0;
+  let n = 0;
+  section.islands.forEach((isl, i) => {
+    if (off.has(isl.part) || list.some((k) => k.isl === i)) return;
+    const p = geo.placeInIsland(isl, 1)[0];
+    const [u, v] = p ? [p.u, p.v] : [(isl.box[0] + isl.box[2]) / 2, (isl.box[1] + isl.box[3]) / 2];
+    const k = makeKey(u, v, Math.max(p ? p.r : 1, 1));
+    k.style = 'flat'; k.isl = i; k.part = isl.part; k.marker = true;
+    list.push(k); n++;
+  });
+  return n;
+}
+/** How many pieces a flat-style plane would cut with no keys placed at all. */
+const flatReady = (list, section, off) => (!section ? 0 : section.islands.filter((isl, i) => !off.has(isl.part) && !list.some((k) => k.isl === i && keyLive(k, off))).length);
+
 function chooseSlide() {
   const b = bodyBox().getSize(new THREE.Vector3());
   const [p, q] = inPlane(K.axis);
@@ -1490,7 +1507,7 @@ function renderKeyList() {
   });
   if (!keys.length) {
     const li = document.createElement('li'); li.className = 'empty';
-    li.textContent = sec ? 'No keys on this plane yet: press + Add key or Auto-place.' : 'The plane doesn’t pass through the model: move it first.';
+    li.textContent = sec ? (K.style === 'flat' ? 'No keys needed for a flat cut: just press the Cut button.' : 'No keys on this plane yet: press + Add key or Auto-place.') : 'The plane doesn’t pass through the model: move it first.';
     ul.appendChild(li);
   }
   propsLi.hidden = si < 0;
@@ -1528,10 +1545,12 @@ function renderKeyList() {
   } else { $('keysInfo').textContent = '–'; $('keysInfo2').textContent = '–'; }
   const ok = (P, k) => k.isl == null || keyLive(k, P === activeP ? K.off : P.off);
   const planeKeys = (P) => (P === activeP ? keys : P.keys).filter((k) => ok(P, k));
-  const usable = planes.reduce((n, P) => n + planeKeys(P).length, 0);
-  const used = planes.filter((P) => planeKeys(P).length).length;
+  activeP.flatN = K.style === 'flat' ? flatReady(keys, sec, K.off) : 0; // flat cuts need no key: every ticked piece the plane crosses counts
+  const flatN = (P) => P.flatN || 0;
+  const usable = planes.reduce((n, P) => n + planeKeys(P).length + flatN(P), 0);
+  const used = planes.filter((P) => planeKeys(P).length + flatN(P)).length;
   const allFlat = usable > 0 && planes.every((P) => planeKeys(P).every((k) => k.style === 'flat'));
-  const flatPieces = planes.reduce((n, P) => n + new Set(planeKeys(P).map((k) => k.isl)).size, 0);
+  const flatPieces = planes.reduce((n, P) => n + new Set(planeKeys(P).map((k) => k.isl)).size + flatN(P), 0);
   $('btnKeysApply').disabled = !usable;
   $('btnKeysApply').textContent = !usable ? (K.style === 'flat' ? 'Cut flat (no key)' : 'Cut & add keys')
     : allFlat ? (used > 1 ? `Cut with ${used} planes (flat, no keys)` : `Cut ${flatPieces} piece${flatPieces === 1 ? '' : 's'} flat (no key)`)
@@ -2309,15 +2328,17 @@ $('btnKeysApply').addEventListener('click', async () => {
       if (!sec) { skipped += keys.length; continue; }
       keys.forEach(deriveKey); // make sure every key's own settings are up to date
       markClashes();
-      const inModel = keys.filter((k) => k.isl >= 0);
+      const applyKeys = keys.slice();
+      if (K.style === 'flat') addFlatMarkers(applyKeys, sec, new Set(sec.islands.filter((isl) => K.off.has(parts[isl.part]?.orig)).map((isl) => isl.part))); // flat cut: no key needed
+      const inModel = applyKeys.filter((k) => k.isl >= 0);
       const use = inModel.filter((k) => !K.off.has(parts[sec.islands[k.isl].part]?.orig)); // pieces unticked under “Pieces to cut” are left alone
-      if (!use.length) { skipped += keys.length - inModel.length; continue; }
+      if (!use.length) { skipped += applyKeys.length - inModel.length; continue; }
       if (use.some((k) => k.clash)) throw new Error(`${tag}some keys overlap each other. Move or shrink them first.`);
       if (use.some((k) => k.style === 'plug')) {
         await geo.getManifold();
         if (use.some((k) => k.style === 'plug' && geo.keySolid(keyOpts(), k).thin)) throw new Error(`${tag}a plug & socket piece is too thin once ${f1(K.wall)} mm of skin is kept around it, so the joint would be fragile. Make the skin smaller, move the plane to a thicker spot, or pick another key shape for that piece.`);
       }
-      skipped += keys.length - inModel.length;
+      skipped += applyKeys.length - inModel.length;
       const keyedIdx = new Set(use.map((k) => k.isl));
       const o0 = keyOpts();
       const o = { ...o0, progress: busy, cutIslands: sec.islands.filter((_, i) => keyedIdx.has(i)), uncut: sec.islands.filter((_, i) => !keyedIdx.has(i)) };
@@ -2327,7 +2348,7 @@ $('btnKeysApply').addEventListener('click', async () => {
       gNow = null;
       keyCount += use.length; realKeys += use.filter((k) => k.style !== 'flat').length; planesUsed++; uncutN += sec.islands.length - keyedIdx.size;
     }
-    if (!keyCount) { loadPlane(mine.P); refreshKeys(true); toast(K.off.size ? 'Nothing to cut: tick a piece the plane crosses (under “Pieces to cut”).' : 'Nothing to cut: the plane has to cross the model (and have a key in the piece).', true); return; }
+    if (!keyCount) { loadPlane(mine.P); refreshKeys(true); toast(K.off.size ? 'Nothing to cut: tick a piece the plane crosses (under “Pieces to cut”).' : (K.style === 'flat' ? 'Nothing to cut: the plane has to cross the model.' : 'Nothing to cut: the plane has to cross the model (and have a key in the piece).'), true); return; }
     pushUndo(snap);
     // Short names: every piece the app named itself (or that was just cut) becomes Part_<number>; names you typed stay.
     const used = new Set(parts.filter((p) => !p.split && !isAutoName(p.name)).map((p) => p.name));
