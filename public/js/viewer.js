@@ -44,6 +44,65 @@ export function createViewer() {
   axes.layers.set(1);
   scene.add(axes);
 
+  // Print bed cage: a faint wireframe box the size of the printer's build volume (main view only).
+  // Thin lines every 10 mm, slightly stronger every 100 mm, and the box edges a bit stronger again.
+  const cage = new THREE.Group();
+  cage.visible = false;
+  scene.add(cage);
+  const cageMats = {
+    fine: new THREE.LineBasicMaterial({ transparent: true, opacity: 0.09, depthWrite: false }),
+    major: new THREE.LineBasicMaterial({ transparent: true, opacity: 0.28, depthWrite: false }),
+    edge: new THREE.LineBasicMaterial({ transparent: true, opacity: 0.6, depthWrite: false }),
+  };
+  function setBedCage(opts) {
+    if (!opts) { cage.visible = false; grid.visible = true; requestRender(); return; }
+    const { x: bx, y: by, z: bz, cx = 0, cy = 0, z0 = 0, bad = false } = opts;
+    for (const c of cage.children) c.geometry.dispose();
+    cage.clear();
+    const col = new THREE.Color(bad ? 0xff7a59 : 0x7fb2ff);
+    for (const m of Object.values(cageMats)) m.color.copy(col);
+    const x0 = cx - bx / 2, x1 = cx + bx / 2, y0 = cy - by / 2, y1 = cy + by / 2, z1 = z0 + bz;
+    const fine = [], major = [], edge = [];
+    const seg = (arr, a, b) => arr.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+    // positions every 10 mm from the bed's own corner, never on the edges themselves (those are drawn as edges)
+    const steps = (len) => { const out = []; for (let d = 10; d < len - 1e-6; d += 10) out.push(d); return out; };
+    const pick = (d) => (Math.abs(d / 100 - Math.round(d / 100)) < 1e-6 ? major : fine);
+    for (const d of steps(bx)) { // lines across X: floor, front wall, back wall
+      const x = x0 + d, arr = pick(d);
+      seg(arr, [x, y0, z0], [x, y1, z0]);
+      seg(arr, [x, y0, z0], [x, y0, z1]);
+      seg(arr, [x, y1, z0], [x, y1, z1]);
+    }
+    for (const d of steps(by)) { // lines across Y: floor, left wall, right wall
+      const y = y0 + d, arr = pick(d);
+      seg(arr, [x0, y, z0], [x1, y, z0]);
+      seg(arr, [x0, y, z0], [x0, y, z1]);
+      seg(arr, [x1, y, z0], [x1, y, z1]);
+    }
+    for (const d of steps(bz)) { // height rings on the four walls
+      const z = z0 + d, arr = pick(d);
+      seg(arr, [x0, y0, z], [x1, y0, z]); seg(arr, [x1, y0, z], [x1, y1, z]);
+      seg(arr, [x1, y1, z], [x0, y1, z]); seg(arr, [x0, y1, z], [x0, y0, z]);
+    }
+    for (const z of [z0, z1]) {
+      seg(edge, [x0, y0, z], [x1, y0, z]); seg(edge, [x1, y0, z], [x1, y1, z]);
+      seg(edge, [x1, y1, z], [x0, y1, z]); seg(edge, [x0, y1, z], [x0, y0, z]);
+    }
+    for (const [x, y] of [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]) seg(edge, [x, y, z0], [x, y, z1]);
+    for (const [arr, mat] of [[fine, cageMats.fine], [major, cageMats.major], [edge, cageMats.edge]]) {
+      if (!arr.length) continue;
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
+      const ls = new THREE.LineSegments(g, mat);
+      ls.layers.set(1);
+      ls.renderOrder = 2;
+      cage.add(ls);
+    }
+    cage.visible = true;
+    grid.visible = false; // the cage floor is the grid now
+    requestRender();
+  }
+
   const el = {
     main: document.getElementById('vMain'),
     top: document.getElementById('vTop'),
@@ -231,7 +290,7 @@ export function createViewer() {
 
   return {
     THREE, renderer, scene, world, mainCam, controls, el, orthoCams,
-    requestRender, setBounds, frame, pickRay, hooks,
+    requestRender, setBounds, frame, pickRay, hooks, setBedCage,
     setSide(name) { sideName = name; requestRender(); },
     setCropBox(box) {
       cropHelper.visible = !!box;

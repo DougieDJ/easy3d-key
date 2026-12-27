@@ -27,7 +27,8 @@ Fix, resize, cut and brand your 3D models. Runs on your own computer, nothing is
 - **Add logos and text**: raised or engraved, wrapped onto curved surfaces.
 - **Split into parts**: separate pieces become their own parts.
 - **Pick pieces**: files made of named objects (a game model: body, hair, weapons…) can be grouped by those objects, not by hundreds of loose bits. Tick objects in the 3D view, leave some out, export each group as its own STL.
-- **Dowel and nut holes**: add holes for your own hardware.
+- **Dowel and nut holes, and cut-outs**: add holes for your own hardware, square or rectangular holes, or cut out the shape of another file (a display stand, say).
+- **Joints**: make a figure poseable. Click a limb and a **ball joint** (turns every way, screw M1 to M5) or a **hinge** (bends one way and back like a door, with a bolt from M1 to M10 as its pin, for knees, elbows and wings; also as a round **tube hinge** that sits neatly in a round limb) is sized to fit it, with pockets cut into both limbs so it hides inside. If the model is posed with bent arms or legs, click both limbs and the joint bends to match. Tighten the screw to hold a pose.
 - **Printable check**: find walls too thin to 3D print.
 - **Export**: STL, or a ZIP with one STL per part.
 

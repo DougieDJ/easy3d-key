@@ -112,7 +112,7 @@ body.resizing * { cursor: inherit !important; }
 #right { position: fixed; top: 58px; right: 10px; z-index: 3; display: flex; gap: 6px; background: transparent; }
 #right .view { outline: 1px solid var(--line); }
 #right #rightToggle { background: var(--panel); }
-#right.mini { flex-direction: row; flex-wrap: wrap; align-items: flex-start; }
+#right.mini { flex-direction: row; flex-wrap: wrap; align-items: flex-start; width: 250px; justify-content: flex-end; }
 #right.mini #rightToggle { order: 9; padding: 0; width: 22px; height: 50px; }
 #right.mini .vp .view { width: 50px; height: 50px; }
 #right.mini .vphead { position: absolute; top: 0; left: 0; z-index: 1; padding: 0 3px; font-size: 9px; background: rgba(20,23,28,.8); pointer-events: none; }
@@ -199,7 +199,11 @@ body.resizing * { cursor: inherit !important; }
 #partsPopList input.pn { flex: 1; min-width: 0; background: transparent; border: 1px solid transparent; color: var(--text); font-size: 12px; padding: 3px 4px; border-radius: 4px; }
 #partsPopList input.pn:hover { border-color: var(--line); }
 #partsPopList input.pn:focus { border-color: var(--accent); background: #10131a; outline: none; }
-#partsPopList .eye { width: 48px; flex: none; }
+#partsPopList li { position: relative; }
+#partsPopList .eye { position: absolute; top: 3px; right: 4px; padding: 2px; background: none; border: 0; color: var(--muted); cursor: pointer; line-height: 0; border-radius: 4px; }
+#partsPopList .eye:hover:not(:disabled) { color: var(--text); background: rgba(255,255,255,.08); }
+#partsPopList .eye:disabled { opacity: .35; cursor: default; }
+#partsPopList li.hid .eye { color: var(--warn); }
 
 /* ---- key / plane editing: lists with inline actions, quick plane nudging */
 .fold { margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; background: rgba(255,255,255,.015); }
@@ -248,16 +252,16 @@ body.resizing * { cursor: inherit !important; }
 #cutActions #btnKeysApply { flex: 1; }
 
 /* Dowels & nuts: same rows as the key list */
-#hwList { list-style: none; margin: 8px 0 0; padding: 0; }
-#hwList li { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 1px solid var(--line);
+#hwList, #jtList { list-style: none; margin: 8px 0 0; padding: 0; }
+#hwList li, #jtList li { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 1px solid var(--line);
   border-radius: 6px; margin-bottom: 4px; cursor: pointer; background: var(--panel2); font-size: 12px; }
-#hwList li.sel { border-color: #ffd166; background: #3a3320; }
-#hwList li .nm { flex: 1; }
+#hwList li.sel, #jtList li.sel { border-color: #ffd166; background: #3a3320; }
+#hwList li .nm, #jtList li .nm { flex: 1; }
 #hwList li .sz { color: var(--muted); font-variant-numeric: tabular-nums; }
 #hwList li .warn { color: var(--warn); }
 #hwList li .car { color: var(--muted); width: 12px; flex: none; font-size: 11px; }
-#hwList li .x { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 16px; line-height: 1; padding: 0 3px; margin-right: -3px; border-radius: 4px; }
-#hwList li .x:hover { color: var(--danger); background: rgba(229,72,77,.12); }
+#hwList li .x, #jtList li .x { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 16px; line-height: 1; padding: 0 3px; margin-right: -3px; border-radius: 4px; }
+#hwList li .x:hover, #jtList li .x:hover { color: var(--danger); background: rgba(229,72,77,.12); }
 #hwList li.kprops { display: block; cursor: default; background: var(--bg); border-color: #ffd166; border-top: 0;
   margin-top: -5px; border-radius: 0 0 6px 6px; padding: 4px 10px 10px; }
 #hwList li.kprops[hidden] { display: none; }
@@ -309,3 +313,40 @@ body.picking #pParts, body.picking #pCrop, body.picking #pLogos { opacity: .4; p
 #scopeList li { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 4px; background: var(--panel2); cursor: pointer; }
 #scopeList li .nm { flex: 1; }
 #scopeList li .sz { color: var(--muted); font-size: 11px; }
+
+/* Print bed: fit list */
+/* Print bed cage bar, above the Parts drop-down */
+#bedBar { position: relative; flex: 1 0 100%; order: -2; contain: inline-size; box-sizing: border-box; display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; font-size: 12px; }
+#right:not(.mini) #bedBar { flex: none; }
+#bedBar > label.chk { white-space: nowrap; margin: 0; }
+#bedBar.on #bedOnTxt { display: none; }
+#bedSizes { display: none; align-items: center; gap: 4px; flex: 1; }
+#bedBar.on #bedSizes { display: flex; }
+#bedSizes label { display: flex; flex-direction: row; align-items: center; gap: 2px; color: var(--muted); font-size: 11px; margin: 0; }
+#bedSizes input { width: 46px; padding: 2px 4px; font-size: 12px; -moz-appearance: textfield; }
+#bedSizes input::-webkit-inner-spin-button, #bedSizes input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+#bedMore { display: none; padding: 1px 6px; flex: none; }
+#bedBar.on #bedMore { display: inline-block; }
+#bedMore.open { border-color: var(--accent); }
+#bedFitDot { font-size: 12px; font-weight: 700; }
+#bedFitDot.ok { color: var(--ok); } #bedFitDot.warn { color: var(--warn); } #bedFitDot.bad { color: var(--danger); }
+#bedPop { position: absolute; top: calc(100% + 4px); right: 0; max-width: calc(100vw - 20px); width: 300px; max-height: 70vh; overflow: auto; z-index: 21;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.5); }
+#bedPop .pphead { font-weight: 600; font-size: 12px; margin-bottom: 6px; }
+#bedPop .pphead .hint { font-weight: 400; color: var(--muted); font-size: 11px; }
+#bedPop > label { display: block; margin-bottom: 6px; }
+#bedPop select { width: 100%; }
+#bedSummary { margin-top: 8px; }
+#bedSummary b.ok { color: var(--ok); } #bedSummary b.warn { color: var(--warn); } #bedSummary b.bad { color: var(--danger); }
+#bedJoin { margin-top: 6px; white-space: pre-line; }
+/* fit info in the Parts list rows, only while the cage is on */
+#partsPopList .pmid { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; padding-right: 20px; }
+.bedfit { display: flex; align-items: center; gap: 4px; flex: none; }
+.bedfit:empty { display: none; }
+.bedfit .fit { font-size: 14px; font-weight: 700; line-height: 1; cursor: help; }
+.bedfit .fit.ok { color: var(--ok); } .bedfit .fit.warn { color: var(--warn); } .bedfit .fit.bad { color: var(--danger); }
+.bedfit .info { width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--muted); color: var(--muted); font: italic 600 9.5px/12px Georgia, serif;
+  text-align: center; cursor: help; flex: none; box-sizing: border-box; }
+.bedfit .info:hover { color: var(--text); border-color: var(--text); }
+#jtProps { margin-top: 8px; padding: 8px; border: 1px solid #ffd166; border-radius: 6px; background: var(--bg); }

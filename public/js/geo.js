@@ -1422,6 +1422,12 @@ export function hardwarePrims(h) {
     out.push({ role: 'cut', k: 'cyl', r: R, z0: -(Math.min(R, 10) + 2), z1: h.through ? reach : Math.max(h.depth, 1) });
     return out;
   }
+  if (h.type === 'box') {
+    const x = h.w / 2, y = h.l / 2, top = -(Math.min(Math.hypot(x, y) + g, 10) + 2), z1 = h.through ? reach : Math.max(h.depth, 0.1);
+    out.push({ role: 'cut', k: 'box', x0: -x - g, x1: x + g, y0: -y - g, y1: y + g, z0: top, z1 });
+    if (h.keep) out.push({ role: 'plug', k: 'box', x0: -x, x1: x, y0: -y, y1: y, z0: top, z1 });
+    return out;
+  }
   const n = NUTS[h.nut] || NUTS.M5;
   const s = n.s + 2 * g, rc = s / Math.sqrt(3), m = n.m + 2 * g;
   const z0 = Math.max(h.nutDepth, 0), z1 = z0 + m;
@@ -1445,11 +1451,109 @@ function primManifold(wasm, p, M) {
   m.delete();
   return t;
 }
+// ---- a cut-out in the shape of the user's own file (a stand, a badge, a magnet holder…)
+/**
+ * Triangle soup -> { man, size }: one solid centred on its middle, ready to cut with. Loose shells are joined first, so
+ * overlapping pieces count as one and a closed hollow inside is filled in (the hole must fit the outside of the object).
+ * Throws when the mesh isn't closed.
+ */
+export async function shapeFromSoup(soup) {
+  const wasm = await getManifold();
+  const comps = splitComponents(soup);
+  let man;
+  if (comps.length > 1 && comps.length <= 400) {
+    const ms = [];
+    try {
+      for (const c of comps) ms.push(soupToManifold(wasm, c.soup));
+      man = wasm.Manifold.union(ms);
+    } finally { for (const m of ms) m.delete(); }
+  } else man = soupToManifold(wasm, soup);
+  const b = man.boundingBox(), size = [0, 1, 2].map((i) => b.max[i] - b.min[i]);
+  if (man.isEmpty() || Math.min(...size) < 1e-4) { man.delete(); throw new Error('not a closed solid (it is flat)'); }
+  const c = man.translate([0, 1, 2].map((i) => -(b.max[i] + b.min[i]) / 2));
+  man.delete();
+  return { man: c, size };
+}
+
+/** A solid made g bigger on every side (by joining copies shifted g every way). The caller deletes it; m is left alone. */
+function growSolid(wasm, m, g) {
+  const base = m.simplify(Math.min(0.02, g / 8));
+  const few = base.numTri() > 12000; // a very fine mesh: fewer copies, so it doesn't take ages
+  const list = [base];
+  for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) {
+    const n = Math.abs(x) + Math.abs(y) + Math.abs(z);
+    if (!n || (few && n === 2)) continue;
+    const k = g / Math.sqrt(n);
+    list.push(base.translate([x * k, y * k, z * k]));
+  }
+  const u = wasm.Manifold.union(list);
+  for (const t of list) t.delete();
+  return u;
+}
+
+/** Local frame of a shape that goes in with its side `lead` (a unit axis of the file) first: that side is +z. */
+function leadFrame(lead) {
+  const z = new THREE.Vector3(...lead);
+  const x = new THREE.Vector3(Math.abs(z.x) < 0.8 ? 1 : 0, Math.abs(z.x) < 0.8 ? 0 : 1, 0);
+  return new THREE.Matrix4().makeBasis(x, new THREE.Vector3().crossVectors(z, x), z);
+}
+/** The shape's size along its own way in. */
+export const shapeHeight = (h) => Math.abs(h.size[0] * h.lead[0]) + Math.abs(h.size[1] * h.lead[1]) + Math.abs(h.size[2] * h.lead[2]);
+
+/**
+ * The user's shape in the hole's frame, scaled to h.size, its leading side h.sink below the surface (z = 0), grown by gap.
+ * h.straight: everything under the surface gets the outline of the part that goes in, all the way up, so it can slide in.
+ */
+function shapeLocal(wasm, h, gap) {
+  const del = [], keep = (m) => { del.push(m); return m; };
+  try {
+    const s = keep(h.shape.man.scale(h.size.map((v, i) => v / h.shape.size[i])));
+    let m = keep(s.transform(leadFrame(h.lead).invert().setPosition(0, 0, h.sink - shapeHeight(h) / 2).elements));
+    if (h.straight) {
+      const under = keep(m.trimByPlane([0, 0, 1], 0));
+      if (!under.isEmpty()) {
+        let out = keep(under.project());
+        const b = out.bounds(), top = -(Math.min(Math.hypot(b.max[0] - b.min[0], b.max[1] - b.min[1]) / 2, 10) + 2);
+        if (gap > 0) out = keep(out.offset(gap, 'Round', 2, 32));
+        const core = keep(keep(out.extrude(h.sink + gap - top)).translate([0, 0, top]));
+        if (gap > 0) m = keep(growSolid(wasm, m, gap));
+        return m.add(core);
+      }
+    }
+    return gap > 0 ? growSolid(wasm, m, gap) : m.translate([0, 0, 0]);
+  } finally { for (const m of del) m.delete(); }
+}
+
+/** Is some of the part that goes in wider further down than nearer the surface? Then it can't slide straight in. */
+export function shapeUndercut(h) {
+  if (!wasmSync || h.sink <= 0) return false;
+  const m = shapeLocal(wasmSync, { ...h, straight: false }, 0);
+  const n = 12, top = Math.max(0, h.sink - shapeHeight(h));
+  let below = null, bad = top > 0.05; // buried: closed over at the top
+  try {
+    for (let i = 0; i < n && !bad; i++) {
+      const c = m.slice(h.sink - ((h.sink - top) * (i + 0.5)) / n);
+      if (below) {
+        const over = below.subtract(c);
+        bad = over.area() > Math.max(0.05, below.area() * 0.01);
+        over.delete();
+        const u = below.add(c); below.delete(); c.delete(); below = u;
+      } else below = c;
+    }
+  } finally { below?.delete(); m.delete(); }
+  return bad;
+}
+
 const unionAll = (wasm, list) => (list.length === 1 ? list[0] : wasm.Manifold.union(list));
 
 /** The solids of one hole in model space: { cut, holes (cut without the slot), plug | null }. The caller deletes them. */
-export function hardwareSolids(wasm, h) {
+export function hardwareSolids(wasm, h, draft = false) {
   const M = hardwareFrame(h);
+  if (h.type === 'shape') { // a draft (the live preview) leaves the gap out: too slow while dragging
+    const put = (gap) => { const l = shapeLocal(wasm, h, gap), t = l.transform(M.elements); l.delete(); return t; };
+    const g = draft ? 0 : Math.max(h.gap || 0, 0);
+    return { cut: put(g), holes: put(g), plug: h.keep && !draft ? put(0) : null };
+  }
   const prims = hardwarePrims(h);
   const build = (roles) => {
     const ms = prims.filter((p) => roles.includes(p.role)).map((p) => primManifold(wasm, p, M));
@@ -1464,15 +1568,15 @@ export function hardwareSolids(wasm, h) {
 /** Preview of one hole (triangle soups in model space), or null while the boolean engine is still loading. */
 export function hardwarePreview(h) {
   if (!wasmSync) return null;
-  const sol = hardwareSolids(wasmSync, h);
-  const res = { cut: manifoldToSoup(sol.cut), plug: sol.plug ? manifoldToSoup(sol.plug) : null };
+  const sol = hardwareSolids(wasmSync, h, true);
+  const res = { cut: manifoldToSoup(sol.cut), plug: sol.plug && h.type === 'nut' ? manifoldToSoup(sol.plug) : null };
   for (const m of Object.values(sol)) m?.delete();
   return res;
 }
 
 /**
- * Cut dowel and nut holes into the parts. Each hole is cut into every part it reaches; a nut slid in from the side also
- * gives back the slot piece (from the part it sits in) as a plug.
+ * Cut dowel, nut, square and own-shape holes into the parts. Each hole is cut into every part it reaches; a nut slid in from
+ * the side also gives back the slot piece (from the part it sits in) as a plug, and so does a cut-out set to keep its piece.
  * Returns { parts (same order), plugs: [{ item, soup }], notes, loose }.
  */
 export async function cutHardware(parts, items, say = async () => {}) {
@@ -1485,7 +1589,6 @@ export async function cutHardware(parts, items, say = async () => {}) {
     await say('Cutting the holes…');
     const sols = items.map((h) => { const s = hardwareSolids(wasm, h); keep(s.cut); keep(s.holes); keep(s.plug); return s; });
     const cutBoxes = sols.map((s) => s.cut.boundingBox());
-    const holesAll = keep(unionAll(wasm, sols.map((s) => s.holes).filter(Boolean).map((m) => keep(m.translate([0, 0, 0])))));
     const overlaps = (bb, b) => bb.min.x <= b.max[0] && bb.max.x >= b.min[0] && bb.min.y <= b.max[1] && bb.max.y >= b.min[1] && bb.min.z <= b.max[2] && bb.max.z >= b.min[2];
     const out = parts.slice();
     let touched = 0;
@@ -1501,6 +1604,11 @@ export async function cutHardware(parts, items, say = async () => {}) {
         const res = keep(pm.subtract(cutter));
         const vb = pm.volume(), va = res.volume();
         if (va < vb - 1e-6) touched++;
+        if (hit.some((j) => items[j].type === 'box' || items[j].type === 'shape')) { // a big cut-out can slice a part in two
+          const count = (m) => { const ps = m.decompose(); let n = 0; for (const q of ps) { if (q.volume() > 1e-3) n++; q.delete(); } return n; };
+          const more = count(res) - count(pm);
+          if (more > 0) notes.push(`${parts.length > 1 ? `Part ${i + 1}` : 'The model'} is now in ${more + 1} loose pieces: the cut-out went right across it. Undo and make it smaller or less deep if you didn’t want that.`);
+        }
         out[i] = manifoldToSoup(res);
       } catch (e) {
         console.warn('hardware cut: part is not a closed solid, using the looser method', e);
@@ -1525,12 +1633,16 @@ export async function cutHardware(parts, items, say = async () => {}) {
       const src = parts[items[j].part] || parts[0];
       try {
         const pm = keep(soupToManifold(wasm, src));
-        const piece = keep(keep(pm.intersect(sols[j].plug)).subtract(holesAll));
-        if (piece.volume() < 0.5) { notes.push(`Nut ${j + 1}: the slot runs out of the model straight away, so there is no piece to glue back.`); continue; }
+        // a slot piece leaves room for its own nut and bolt; a kept cut-out only for the other holes
+        const holes = sols.filter((s, k) => k !== j || items[j].type === 'nut').map((s) => s.holes).filter(Boolean);
+        let piece = keep(pm.intersect(sols[j].plug));
+        for (const o of holes) piece = keep(piece.subtract(o));
+        if (items[j].type !== 'nut' && piece.volume() < 0.01) { notes.push(`Cut-out ${j + 1}: nothing was left to keep as a piece.`); continue; }
+        if (items[j].type === 'nut' && piece.volume() < 0.5) { notes.push(`Nut ${j + 1}: the slot runs out of the model straight away, so there is no piece to glue back.`); continue; }
         plugs.push({ item: j, soup: manifoldToSoup(piece) });
       } catch (e) {
         console.warn('plug: part is not a closed solid', e);
-        notes.push(`Nut ${j + 1}: the part isn’t a clean closed solid, so the slot piece couldn’t be kept. Glue the slot shut instead, or Repair model and cut again.`);
+        notes.push(items[j].type === 'nut' ? `Nut ${j + 1}: the part isn’t a clean closed solid, so the slot piece couldn’t be kept. Glue the slot shut instead, or Repair model and cut again.` : `Cut-out ${j + 1}: the part isn’t a clean closed solid, so the piece couldn’t be kept. Undo, press Repair model and cut again.`);
       }
     }
     return { parts: out, plugs, notes, loose };

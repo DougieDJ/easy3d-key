@@ -7,6 +7,8 @@ import { makeZip } from './zip.js';
 import * as repair from './repair.js';
 import { createMeasure } from './measure.js';
 import * as thin from './thin.js';
+import * as joint from './joint.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
 
 const $ = (id) => document.getElementById(id);
 const viewer = createViewer();
@@ -98,6 +100,7 @@ function updateBounds() {
   $('dimTop').textContent = `X ${f1(s.x)} × Y ${f1(s.y)}`;
   $('dimBottom').textContent = `X ${f1(s.x)} × Y ${f1(s.y)}`;
   updateSideDim(s);
+  renderBed();
 }
 function updateSideDim(s = totalBox().getSize(new THREE.Vector3())) {
   const side = $('sideSel').value;
@@ -164,6 +167,7 @@ function transformAll(M, bed = true) {
   }
   if (!total.equals(new THREE.Matrix4())) weaponTransform(total); // the marked grip line follows the model
   if (!total.equals(new THREE.Matrix4())) hwTransform(total); // and so do the dowel / nut holes
+  if (!total.equals(new THREE.Matrix4())) jtTransform(total); // and the ball joints
   g.computeBoundingBox();
   g.computeBoundingSphere();
   geo.rebuildBvh(g);
@@ -226,7 +230,7 @@ async function loadGroup(files, sidecars = []) {
     S.name = 'group'; S.units = 'mm'; $('units').value = 'mm';
     installGeometry(geo.geometryFromParts(soups));
     S.partNames = names; S.group = true; S.hidden = []; partSel = 0;
-    weaponReset(); hwReset();
+    weaponReset(); hwReset(); jtReset();
     transformAll(new THREE.Matrix4(), true);
     updateInfo(true);
     $('fileName').textContent = `${files.length} files: ${names.join(', ')}`;
@@ -270,7 +274,177 @@ function renderParts() {
 function selectPart(i) {
   partSel = i;
   renderParts();
+  renderBed();
 }
+
+// ---- Print bed: a faint cage the size of the printer's build volume, and whether each part fits on it
+const BED_KEY = 'easy3dkey.bed';
+const B = (() => {
+  const d = { x: 220, y: 220, z: 250, show: false, follow: 'model', cx: 0, cy: 0, z0: 0 };
+  try { return { ...d, ...JSON.parse(localStorage.getItem(BED_KEY) || '{}') }; } catch { return d; }
+})();
+function saveBed() { try { localStorage.setItem(BED_KEY, JSON.stringify(B)); } catch { /* private mode: just don't remember */ } }
+const EPS = 0.05;
+/** How a box of size s fits the bed: 'yes' as it stands, 'turn' turned 90° on the bed, 'side' only lying another way, or 'no'. */
+function bedFit(s) {
+  const le = (a, b, c) => a <= B.x + EPS && b <= B.y + EPS && c <= B.z + EPS;
+  if (le(s.x, s.y, s.z)) return { how: 'yes' };
+  if (le(s.y, s.x, s.z)) return { how: 'turn' };
+  const perms = [[s.x, s.z, s.y], [s.z, s.y, s.x], [s.y, s.z, s.x], [s.z, s.x, s.y]];
+  if (perms.some((p) => le(...p))) return { how: 'side' };
+  const need = (a, b, c) => Math.ceil((a - EPS) / B.x) * Math.ceil((b - EPS) / B.y) * Math.ceil((c - EPS) / B.z);
+  const upright = Math.min(need(s.x, s.y, s.z), need(s.y, s.x, s.z));
+  const over = [];
+  if (Math.min(s.x, s.y) > Math.min(B.x, B.y) + EPS || Math.max(s.x, s.y) > Math.max(B.x, B.y) + EPS) over.push('too wide');
+  if (s.z > B.z + EPS) over.push(`${f1(s.z - B.z)} mm too tall`);
+  return { how: 'no', upright, over };
+}
+const fitsUpright = (s) => { const h = bedFit(s).how; return h === 'yes' || h === 'turn'; };
+
+/** Greedy guess at how few prints the parts could have been: join touching parts while the joined box still fits upright. */
+function joinGroups(boxes) {
+  if (boxes.length < 2 || boxes.length > 150) return null;
+  const pad = 0.6;
+  let cl = boxes.map((b, i) => ({ ids: [i], box: b.clone() }));
+  const touch = (a, b) => a.ids.some((i) => b.ids.some((j) => boxes[i].clone().expandByScalar(pad).intersectsBox(boxes[j])));
+  for (;;) {
+    // join the pair that wastes least space (their own boxes fill the joined box best), the bigger one on a tie,
+    // so a stack of short pieces grows into tall prints instead of many medium ones
+    let best = null, bestScore = -Infinity;
+    for (let i = 0; i < cl.length; i++) for (let j = i + 1; j < cl.length; j++) {
+      const u = cl[i].box.clone().union(cl[j].box), s = u.getSize(new THREE.Vector3());
+      if (!fitsUpright(s)) continue;
+      const v = Math.max(s.x * s.y * s.z, 1e-9);
+      const own = [...cl[i].ids, ...cl[j].ids].reduce((a, k) => { const t = boxes[k].getSize(new THREE.Vector3()); return a + t.x * t.y * t.z; }, 0);
+      const score = Math.round(Math.min(own / v, 1) * 20) * 1e12 + v;
+      if (score > bestScore && touch(cl[i], cl[j])) { bestScore = score; best = [i, j, u]; }
+    }
+    if (!best) break;
+    const [i, j, u] = best;
+    cl[i] = { ids: [...cl[i].ids, ...cl[j].ids], box: u };
+    cl.splice(j, 1);
+  }
+  return cl;
+}
+
+const pct = (v, of) => Math.round((v / of) * 100);
+/** Size, height bar and fit text for one part, for its row in the Parts list (empty while the cage is off). */
+function fillBedFit(el, box) {
+  el.innerHTML = '';
+  if (!B.show || !box) return '';
+  const s = box.getSize(new THREE.Vector3()), f = bedFit(s);
+  const size = `${f1(s.x)} × ${f1(s.y)} × ${f1(s.z)} mm`;
+  const tall = `${pct(s.z, B.z)}% of the bed height (${f1(s.z)} of ${f1(B.z)} mm)`;
+  const wideBy = Math.max(Math.max(s.x, s.y) - Math.max(B.x, B.y), Math.min(s.x, s.y) - Math.min(B.x, B.y), 0);
+  const tallBy = Math.max(s.z - B.z, 0);
+  const info = {
+    yes: `Fits standing up. Uses ${tall}.`,
+    turn: `Fits standing up if you turn it 90° on the bed. Uses ${tall}.`,
+    side: `Too ${tallBy > EPS ? `tall by ${f1(tallBy)} mm` : `wide by ${f1(wideBy)} mm`} standing up, but fits lying on its side.`,
+    no: `Doesn’t fit: ${[wideBy > EPS ? `too wide by ${f1(wideBy)} mm` : '', tallBy > EPS ? `too tall by ${f1(tallBy)} mm` : ''].filter(Boolean).join(', ')}. Needs at least ${f.upright} pieces standing up.`,
+  }[f.how];
+  const mark = document.createElement('span');
+  mark.className = 'fit ' + (f.how === 'no' ? 'bad' : f.how === 'side' ? 'warn' : 'ok');
+  mark.textContent = f.how === 'no' ? '✗' : '✓';
+  const tip = `${size}\n${info}`;
+  const ib = document.createElement('span'); ib.className = 'info'; ib.textContent = 'i';
+  mark.title = ib.title = tip;
+  el.append(mark, ib);
+  return mark.textContent;
+}
+let bedPopOpen = false;
+function setBedPop(open) { bedPopOpen = open && B.show; $('bedPop').hidden = !bedPopOpen; $('bedMore').classList.toggle('open', bedPopOpen); if (bedPopOpen) renderBed(); }
+
+function renderBed() {
+  for (const [id, k] of [['bedX', 'x'], ['bedY', 'y'], ['bedZ', 'z']]) if (document.activeElement !== $(id)) $(id).value = B[k];
+  $('bedShow').checked = B.show;
+  $('bedBar').classList.toggle('on', B.show);
+  $('bedShow').title = B.show ? 'Untick to hide the print bed cage' : '';
+  $('bedFollow').value = B.follow;
+  const sum = $('bedSummary'), join = $('bedJoin'), dot = $('bedFitDot');
+  join.textContent = ''; dot.textContent = ''; dot.className = '';
+  // the fit line in each row of the Parts list
+  const rows = [...document.querySelectorAll('#partsPopList .bedfit[data-i]')];
+  const boxes = S.geometry ? partBoxes() : [];
+  let selFit = '';
+  for (const el of rows) { const t = fillBedFit(el, boxes[+el.dataset.i]); if (+el.dataset.i === partSel) selFit = t; }
+  if (S.geometry && boxes.length > 1) {
+    const vis = visNames().length, nH = S.hidden.length;
+    $('pdCount').textContent = (nH ? `${vis} shown · ${nH} hidden` : `${vis} parts`) + (B.show && selFit ? ` · ${selFit}` : '');
+  }
+  if (!B.show) { viewer.setBedCage(null); setBedPop(false); return; }
+  if (!S.geometry) {
+    sum.textContent = 'Load a model to see whether it fits.';
+    viewer.setBedCage({ x: B.x, y: B.y, z: B.z, cx: B.cx, cy: B.cy, z0: B.z0 });
+    return;
+  }
+  const names = visNames();
+  const model = totalBox(), ms = model.getSize(new THREE.Vector3());
+  const multi = boxes.length > 1;
+  // where the cage goes
+  const target = B.follow === 'part' && multi ? boxes[Math.min(partSel, boxes.length - 1)] : model;
+  const ts = target.getSize(new THREE.Vector3()), tf = bedFit(ts);
+  let cage = { x: B.x, y: B.y, z: B.z, cx: B.cx, cy: B.cy, z0: B.z0, bad: false };
+  if (B.follow !== 'manual') {
+    const c = target.getCenter(new THREE.Vector3());
+    cage = { ...cage, cx: c.x, cy: c.y, z0: target.min.z, bad: !(tf.how === 'yes' || tf.how === 'turn') };
+    if (tf.how === 'turn') { cage.x = B.y; cage.y = B.x; } // show it turned so the part sits inside
+    B.cx = Math.round(c.x * 10) / 10; B.cy = Math.round(c.y * 10) / 10; B.z0 = Math.round(target.min.z * 10) / 10;
+  }
+  for (const [id, k] of [['bedCX', 'cx'], ['bedCY', 'cy'], ['bedZ0', 'z0']]) if (document.activeElement !== $(id)) $(id).value = f1(B[k]);
+  viewer.setBedCage(cage);
+
+  // the whole model (or the part the cage is on): a small mark in the bar, the full sentence in the pop-up
+  const mf = bedFit(ms);
+  const shown = B.follow === 'part' && multi ? tf : mf;
+  dot.className = shown.how === 'no' ? 'bad' : shown.how === 'side' ? 'warn' : 'ok';
+  dot.textContent = shown.how === 'no' ? '✗' : '✓';
+  dot.title = (B.follow === 'part' && multi ? 'The selected part ' : 'The whole model ') +
+    ({ yes: 'fits', turn: 'fits turned 90°', side: 'fits lying on its side', no: 'doesn’t fit' })[shown.how] + '. ⚙ for more.';
+  if (!bedPopOpen) return;
+  const say = {
+    yes: `<b class="ok">fits in one print ✓</b> (uses ${pct(ms.z, B.z)}% of the height)`,
+    turn: '<b class="ok">fits in one print ✓</b> turned 90° on the bed',
+    side: '<b class="warn">fits in one print lying on its side</b>',
+    no: `<b class="bad">doesn’t fit in one print</b> (${(mf.over || []).join(', ')}): at least <b>${mf.upright}</b> pieces standing up`,
+  };
+  sum.innerHTML = `Whole model, ${f1(ms.x)} × ${f1(ms.y)} × ${f1(ms.z)} mm: ${say[mf.how]}.` +
+    (multi ? ' Each part’s size and fit is in the Parts list.' : '');
+  if (!multi) return;
+  const nBad = boxes.filter((b) => bedFit(b.getSize(new THREE.Vector3())).how === 'no').length;
+  const lines = [];
+  if (nBad) lines.push(`⚠ ${nBad} part${nBad === 1 ? '' : 's'} won’t fit standing up.`);
+  const groups = joinGroups(boxes);
+  if (groups && groups.length < boxes.length) {
+    const joined = groups.filter((g) => g.ids.length > 1);
+    lines.push(`These ${boxes.length} parts could have been about ${groups.length} print${groups.length === 1 ? '' : 's'} (touching parts joined while they still fit standing up; a rough guess from their boxes):`);
+    for (const g of joined.slice(0, 6)) {
+      const s = g.box.getSize(new THREE.Vector3());
+      lines.push(`• ${g.ids.map((i) => names[i]).join(' + ')} → ${Math.round(s.x)}×${Math.round(s.y)}×${Math.round(s.z)} mm`);
+    }
+    if (joined.length > 6) lines.push(`…and ${joined.length - 6} more groups.`);
+    lines.push('To print fewer pieces: undo the cut and cut again with fewer planes, with the cage showing.');
+  }
+  join.textContent = lines.join('\n');
+}
+for (const [id, k] of [['bedX', 'x'], ['bedY', 'y'], ['bedZ', 'z']]) {
+  $(id).addEventListener('change', (e) => {
+    const v = parseFloat(e.target.value);
+    if (v >= 10) { B[k] = v; saveBed(); }
+    renderBed();
+  });
+}
+for (const [id, k] of [['bedCX', 'cx'], ['bedCY', 'cy'], ['bedZ0', 'z0']]) {
+  $(id).addEventListener('change', (e) => {
+    const v = parseFloat(e.target.value);
+    if (Number.isFinite(v)) { B[k] = v; B.follow = 'manual'; saveBed(); }
+    renderBed();
+  });
+}
+$('bedShow').addEventListener('change', (e) => { B.show = e.target.checked; saveBed(); renderBed(); });
+$('bedFollow').addEventListener('change', (e) => { B.follow = e.target.value; saveBed(); renderBed(); });
+$('bedMore').addEventListener('click', () => setBedPop(!bedPopOpen));
+document.addEventListener('mousedown', (e) => { if (bedPopOpen && !$('bedBar').contains(e.target)) setBedPop(false); });
 
 // ---- Parts drop-down (top right, above the Top/Side/Bottom views): a picture and a name for every part, rename, hide / show
 const thumbCache = new Map();
@@ -306,6 +480,8 @@ function partThumb(soup) {
   return url;
 }
 
+const EYE = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_OFF = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-2.2 3.1M6.6 6.6C3.8 8.3 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="M2 2l20 20"/></svg>';
 let ddOpen = false;
 function setDD(open) { ddOpen = open; $('partsPop').hidden = !open; $('partsBtn').classList.toggle('open', open); }
 function renderPartsDD() {
@@ -326,19 +502,25 @@ function renderPartsDD() {
     const inp = document.createElement('input'); inp.type = 'text'; inp.value = name; inp.className = 'pn'; inp.title = 'Click to rename'; inp.spellcheck = false;
     inp.addEventListener('change', () => renamePart(hidden, i, inp.value));
     inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') inp.blur(); e.stopPropagation(); });
-    const btn = document.createElement('button'); btn.className = 'btn sm eye';
-    btn.textContent = hidden ? 'Show' : 'Hide';
+    const btn = document.createElement('button'); btn.className = 'eye' + (hidden ? ' off' : '');
+    btn.innerHTML = hidden ? EYE_OFF : EYE;
+    btn.setAttribute('aria-label', hidden ? 'Show part' : 'Hide part');
     btn.title = hidden ? 'Bring this part back into the view' : 'Hide this part: it stays in the model and the export, but is out of the way (not shown, not cut)';
     btn.disabled = !hidden && vis.length < 2;
     if (btn.disabled) btn.title = 'At least one part has to stay visible';
     btn.addEventListener('click', (e) => { e.stopPropagation(); hidden ? showPart(i) : hidePart(i); });
-    li.append(im, inp, btn);
+    const mid = document.createElement('span'); mid.className = 'pmid';
+    const bf = document.createElement('span'); bf.className = 'bedfit';
+    if (!hidden) bf.dataset.i = i;
+    mid.append(inp, bf);
+    li.append(im, mid, btn);
     if (!hidden) li.addEventListener('click', (e) => { if (e.target === inp || e.target === btn) return; selectPart(i); });
     ul.appendChild(li);
   };
   vis.forEach((nm, i) => row(nm, soups[i], false, i));
   S.hidden.forEach((h, i) => row(h.name, h.soup, true, i));
   $('partsShowAll').hidden = !nH;
+  renderBed();
 }
 function renamePart(hidden, i, raw) {
   const name = raw.trim().replace(/[\\/:*?"<>|]+/g, '_');
@@ -349,6 +531,7 @@ function renamePart(hidden, i, raw) {
   if (hidden) S.hidden = S.hidden.map((h, k) => (k === i ? { ...h, name } : h));
   else { const names = visNames(); names[i] = name; S.partNames = names; }
   renderParts();
+  renderBed();
 }
 function rebuildFromParts(soups, names) {
   installGeometry(geo.geometryFromParts(soups));
@@ -428,7 +611,7 @@ function setModel(name, { soup, units, yUp, objects }) {
   S.partNames = null;
   S.hidden = [];
   S.group = false;
-  weaponReset(); hwReset();
+  weaponReset(); hwReset(); jtReset();
   S.name = name;
   S.units = units;
   $('units').value = units;
@@ -648,7 +831,7 @@ function pkShowWhole() {
   logos.clear();
   cropUndo.length = 0; refreshUndo();
   S.partNames = null; S.hidden = []; S.group = false; S.name = S.srcName; partSel = 0;
-  weaponReset(); hwReset();
+  weaponReset(); hwReset(); jtReset();
   installGeometry(geo.geometryFromSoup(catSoups(S.objects.map((o) => o.soup))));
   transformAll(new THREE.Matrix4(), false);
   updateInfo(true);
@@ -675,7 +858,7 @@ async function pkApply() {
   installGeometry(geo.geometryFromParts(soups));
   S.partNames = names; S.group = false; S.hidden = []; S.picked = true; partSel = 0;
   S.name = names.length === 1 ? names[0] : S.srcName;
-  weaponReset(); hwReset();
+  weaponReset(); hwReset(); jtReset();
   transformAll(new THREE.Matrix4(), true); // re-seat the chosen pieces on the bed together
   updateInfo(true);
   renderLogoList(); renderLogoProps();
@@ -932,6 +1115,7 @@ function refreshUndo() {
   $('btnKeysUndo').disabled = cropUndo.length === 0;
   $('wUndo').disabled = cropUndo.length === 0;
   $('hwUndo').disabled = cropUndo.length === 0;
+  $('jtUndo').disabled = cropUndo.length === 0;
   $('pUndo').disabled = cropUndo.length === 0;
 }
 
@@ -1971,20 +2155,24 @@ function setCutTab(tab) {
   $('tabPlanes').hidden = tab !== 'planes';
   $('tabWeapons').hidden = tab !== 'weapons';
   $('tabHardware').hidden = tab !== 'hardware';
+  $('tabJoints').hidden = tab !== 'joints';
   $('tabPrint').hidden = tab !== 'print';
-  $('cutActions').hidden = $('cutLegend').hidden = tab === 'crop' || tab === 'weapons' || tab === 'hardware' || tab === 'print';
+  $('cutActions').hidden = $('cutLegend').hidden = tab === 'crop' || tab === 'weapons' || tab === 'hardware' || tab === 'joints' || tab === 'print';
   Th.group.visible = tab === 'print';
   if (tab === 'print') thRender();
   wGroup.visible = tab === 'weapons';
   hwGroup.visible = tab === 'hardware';
   if (tab !== 'hardware' && Hw.picking) setHwPick(null);
+  jtGroup.visible = tab === 'joints';
+  if (tab !== 'joints' && Jt.picking) setJtPick(null);
   if (tab !== 'weapons' && Wp.picking) setWeaponPick(null);
   if (tab === 'weapons') { drawWeapon(); syncWeaponUI(); }
-  if (tab === 'hardware') { geo.getManifold(); hwChanged(); }
+  if (tab === 'hardware') { geo.getManifold(); hwChanged(); } else hwGizSync();
+  if (tab === 'joints') jtChanged(); else jtGizSync();
   if (tab === 'keys' || tab === 'planes') {
     if (S.geometry) { crop.min.copy(bodyBox().min); crop.max.copy(bodyBox().max); syncCropUI(); applyCropPreview(); }
     if (keysStale) resetKeys(); else { syncKeysUI(); refreshKeys(true); }
-  } else { clearKeysGroup(); setSeeThrough(tab === 'hardware'); viewer.requestRender(); }
+  } else { clearKeysGroup(); setSeeThrough(tab === 'hardware' || tab === 'joints'); viewer.requestRender(); }
 }
 document.querySelectorAll('#cutTabs button').forEach((b) => b.addEventListener('click', () => setCutTab(b.dataset.tab)));
 
@@ -2050,9 +2238,9 @@ document.querySelectorAll('[data-n]').forEach((b) => {
   for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, stop);
   b.addEventListener('click', (e) => { if (e.detail === 0) nudge(b.dataset.n, +b.dataset.d); }); // keyboard
 });
-document.querySelectorAll('.qStep button').forEach((b) => b.addEventListener('click', () => {
+document.querySelectorAll('.qStep button[data-s]').forEach((b) => b.addEventListener('click', () => {
   nudgeStep = b.dataset.s;
-  document.querySelectorAll('.qStep button').forEach((x) => x.classList.toggle('on', x.dataset.s === nudgeStep));
+  document.querySelectorAll('.qStep button[data-s]').forEach((x) => x.classList.toggle('on', x.dataset.s === nudgeStep));
 }));
 document.querySelectorAll('[data-tilt-reset]').forEach((b) => b.addEventListener('click', () => $('kTiltReset').click()));
 document.querySelectorAll('#kAxis button').forEach((b) => b.addEventListener('click', () => {
@@ -2954,24 +3142,67 @@ async function takeWeaponOut() {
 $('wTake').addEventListener('click', takeWeaponOut);
 
 
-// ------------------------------------------------------------------ dowels & nuts: holes for your own hardware
+// ------------------------------------------------------------------ dowels & nuts: holes for your own hardware, and cut-outs
 // Click the model to place a dowel hole (stand it on a rod) or a nut (hang it from a bolt or hook). Pink previews show what
 // gets cut; a nut slid in from the side also gives back its slot piece (green) as a part to glue in after the nut.
+// A 'box' is a square / rectangular hole; a 'shape' is a second file (a display stand, say) used as the cutter.
 const Hw = {
   items: [], sel: null, seq: 0, picking: null,
   dowel: { d: 8, gap: 1, depth: 30, through: false },
   nut: { nut: 'M5', gap: 0.2, nutDepth: 5, insert: 'side', plug: true, bolt: 'in', past: 6 },
+  box: { w: 10, l: 10, gap: 0.2, depth: 10, through: false, keep: false },
+  shape: { gap: 0.2, straight: false, lock: true, keep: false },
+  next: null, // the shape waiting for a click: { shape: { name, man, size }, and settings to copy }
 };
+const HW_NAME = { dowel: 'Dowel', nut: 'Nut', box: 'Square', shape: 'Shape' };
+const hwCutout = (h) => h.type === 'box' || h.type === 'shape';
+const HW_SPAN = 10; // the position sliders reach this far (mm) either side of the clicked spot
 const hwGroup = new THREE.Group();
 hwGroup.visible = false;
 viewer.scene.add(hwGroup);
 const HW_DIRS = { '+x': [1, 0, 0], '-x': [-1, 0, 0], '+y': [0, 1, 0], '-y': [0, -1, 0], '+z': [0, 0, 1], '-z': [0, 0, -1] };
 const HW_SIDE = { '+x': 'the right', '-x': 'the left', '+y': 'the back', '-y': 'the front', '+z': 'the top', '-z': 'the bottom' };
 const hwSel = () => Hw.items.find((h) => h.id === Hw.sel) || null;
-const hwDir = (h) => (h.dirMode === 'normal' ? h.n.clone() : new THREE.Vector3(...HW_DIRS[h.dirMode])).normalize();
+/** The direction picked in the list (or straight into the clicked surface), before any tilt. */
+const hwBaseDir = (h) => (h.dirMode === 'normal' ? h.n.clone() : new THREE.Vector3(...HW_DIRS[h.dirMode])).normalize();
+/** Tilt: the picked direction leaned by tp and tq degrees, towards the two directions across it (as for the joints). */
+function hwTiltBasis(h) {
+  const w = hwBaseDir(h), u = jtBaseX(w), v = new THREE.Vector3().crossVectors(w, u);
+  return { u, v, w };
+}
+function hwDir(h) {
+  const { u, v, w } = hwTiltBasis(h), r = Math.PI / 180;
+  if (!h.tp && !h.tq) return w;
+  return w.addScaledVector(u, Math.tan(h.tp * r)).addScaledVector(v, Math.tan(h.tq * r)).normalize();
+}
+/** tp/tq from a direction d (picking the nearest list direction again if it has leaned over 80°). */
+function hwReadTilt(h, d) {
+  let { u, v, w } = hwTiltBasis(h);
+  if (d.dot(w) < Math.cos((80 * Math.PI) / 180) * 0.99) {
+    h.dirMode = h.dirMode === 'normal' ? 'normal' : nearestAxis(d);
+    if (h.dirMode === 'normal') h.n = d.clone();
+    ({ u, v, w } = hwTiltBasis(h));
+  }
+  const k = 180 / Math.PI, dw = d.dot(w);
+  h.tp = Math.round(Math.atan2(d.dot(u), dw) * k * 10) / 10;
+  h.tq = Math.round(Math.atan2(d.dot(v), dw) * k * 10) / 10;
+}
+/** The hole's local x before turning: a nut's slot side, or just a direction across a dowel. */
+function hwBaseX(h) {
+  const d = hwDir(h);
+  if (h.type === 'nut') { const o = sideOptions(h).find((o) => o.key === h.sideKey) || sideOptions(h)[0]; if (o) return o.v; }
+  return jtBaseX(d);
+}
+/** Which side of the user's shape goes in first; 'auto' keeps it the way up it is in its file. */
+const hwLeadKey = (h) => (h.lead !== 'auto' ? h.lead : h.dirMode === 'normal' ? nearestAxis(h.n) : h.dirMode);
+/** The slot side (local x) with the nut turned by h.spin about the bolt. */
+const hwSideVec = (h) => hwBaseX(h).applyAxisAngle(hwDir(h), ((h.spin || 0) * Math.PI) / 180);
 const hwNut = (h) => geo.NUTS[h.nut] || geo.NUTS.M5;
-const hwTxt = (h) => h.type === 'dowel' ? `${f1(h.d)} mm rod` : `${h.nut} nut`;
+const hwTxt = (h) => h.type === 'box' ? `${f1(h.w)} × ${f1(h.l)} mm` : h.type === 'shape' ? hwEsc(h.shape.name) : h.type === 'dowel' ? `${f1(h.d)} mm rod` : `${h.nut} nut`;
+const hwEsc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const hwHoleTxt = (h) => {
+  if (h.type === 'box') return `${f1(h.w + 2 * h.gap)} × ${f1(h.l + 2 * h.gap)} mm, ${h.through ? 'all the way through' : f1(h.depth) + ' mm deep'}`;
+  if (h.type === 'shape') return `${h.size.map((v) => f1(v + 2 * h.gap)).join(' × ')} mm, ${f1(h.sink)} mm in`;
   if (h.type === 'dowel') return `⌀${f1(h.d + 2 * h.gap)} mm, ${h.through ? 'all the way through' : f1(h.depth) + ' mm deep'}`;
   const n = hwNut(h);
   return `${f1(n.s + 2 * h.gap)} mm across the flats, ${f1(n.m + 2 * h.gap)} mm thick, ${f1(h.nutDepth)} mm down`;
@@ -3042,16 +3273,63 @@ function hwSpec(h) {
   const d = hwDir(h);
   const sp = { type: h.type, P: h.P.toArray(), dir: d.toArray(), gap: h.gap, part: h.part, reach: reachOf(h.P) };
   if (h.type === 'dowel') Object.assign(sp, { d: h.d, depth: h.depth, through: h.through });
+  else if (h.type === 'box') Object.assign(sp, { w: h.w, l: h.l, depth: h.depth, through: h.through, keep: h.keep, side: hwSideVec(h).toArray() });
+  else if (h.type === 'shape') Object.assign(sp, { shape: h.shape, size: h.size, sink: h.sink, straight: h.straight, keep: h.keep, lead: HW_DIRS[hwLeadKey(h)], side: hwSideVec(h).toArray() });
   else {
-    const opt = sideOptions(h).find((o) => o.key === h.sideKey) || sideOptions(h)[0];
-    Object.assign(sp, { nut: h.nut, nutDepth: h.nutDepth, insert: h.insert, plug: h.plug, bolt: h.bolt, past: h.past, side: opt ? opt.v.toArray() : null });
-    if (h.insert === 'side' && opt) sp.slotLen = slotLength(h, opt.v) + 1.5;
+    const side = sideOptions(h).length ? hwSideVec(h) : null;
+    Object.assign(sp, { nut: h.nut, nutDepth: h.nutDepth, insert: h.insert, plug: h.plug, bolt: h.bolt, past: h.past, side: side ? side.toArray() : null });
+    if (h.insert === 'side' && side) sp.slotLen = slotLength(h, side) + 1.5;
   }
   return sp;
 }
 
+/**
+ * Wall left around a square or own-shape hole: rays straight out from points spread over its sides. A point that is already
+ * outside the model means the hole is open there.
+ */
+function hwCheckCutout(h) {
+  const pv = geo.hardwarePreview(hwSpec(h));
+  if (!pv) return null; // the boolean engine is still loading; drawHardware calls again when it is there
+  const s = pv.cut, d = hwDir(h), deep = h.type === 'box' ? h.depth : h.sink, zMin = Math.min(1, deep * 0.3);
+  const grow = h.type === 'shape' ? h.gap : 0; // the preview has no gap
+  const nt = s.length / 9, A = new THREE.Vector3(), B = new THREE.Vector3(), C = new THREE.Vector3(), p = new THREE.Vector3();
+  const areas = new Float64Array(nt);
+  let total = 0;
+  const tri = (t) => { A.fromArray(s, t * 9); B.fromArray(s, t * 9 + 3); C.fromArray(s, t * 9 + 6); };
+  const normal = () => B.clone().sub(A).cross(C.clone().sub(A));
+  for (let t = 0; t < nt; t++) { tri(t); areas[t] = normal().length(); total += areas[t]; }
+  let wall = Infinity, ins = 0, open = 0, far = 0, end = 0;
+  const probe = (a, b, c, n) => {
+    p.set(0, 0, 0).addScaledVector(A, a).addScaledVector(B, b).addScaledVector(C, c);
+    if (p.clone().sub(h.P).dot(d) < zMin) return;
+    const isEnd = n.dot(d) > 0.9;
+    if (isEnd && h.through) return;
+    const r = castFrom(p.addScaledVector(n, 1e-3), n);
+    if (isEnd) end++;
+    if (r && r.inside) { ins++; wall = Math.min(wall, r.dist - grow); } else { open++; if (isEnd) far++; }
+  };
+  const N = 500, step = total / N;
+  let next = step / 2, acc = 0, k = 0;
+  for (let t = 0; t < nt; t++) {
+    if (areas[t] < 1e-9) continue;
+    acc += areas[t];
+    if (acc < next && nt > 200) continue;
+    tri(t);
+    const n = normal().normalize();
+    if (nt <= 200) for (const [a, b, c] of [[0.98, 0.01, 0.01], [0.01, 0.98, 0.01], [0.01, 0.01, 0.98]]) probe(a, b, c, n); // near the corners
+    for (; next <= acc; next += step, k++) {
+      let u = (k * 0.7548776662) % 1, v = (k * 0.5698402910) % 1; // evenly spread over the triangle
+      if (u + v > 1) { u = 1 - u; v = 1 - v; }
+      probe(1 - u - v, u, v, n);
+    }
+  }
+  if (!ins) return { wall: null, outside: true };
+  return { wall: open ? Math.min(0, wall) : wall, outFar: !h.through && end > 0 && far > end * 0.5, fit: null };
+}
+
 /** Wall left around the hole, and the biggest rod / nut that would fit there. */
 function hwCheck(h) {
+  if (hwCutout(h)) return hwCheckCutout(h);
   const d = hwDir(h);
   let t0, t1, R;
   if (h.type === 'dowel') { R = h.d / 2 + h.gap; t0 = 0.5; t1 = h.through ? reachOf(h.P) : h.depth; }
@@ -3075,7 +3353,7 @@ function drawHardware() {
   for (const ch of [...hwGroup.children]) { hwGroup.remove(ch); ch.geometry?.dispose(); ch.material?.dispose(); }
   if (cutTab === 'hardware' && S.geometry) setSeeThrough(true);
   if (!S.geometry || !Hw.items.length) { viewer.requestRender(); return; }
-  if (!geo.manifoldReady()) { geo.getManifold().then(() => drawHardware()); return; }
+  if (!geo.manifoldReady()) { geo.getManifold().then(() => hwChanged()); return; }
   const mat = (c, o) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
   for (const h of Hw.items) {
     const pv = geo.hardwarePreview(hwSpec(h));
@@ -3086,6 +3364,7 @@ function drawHardware() {
       g.setAttribute('position', new THREE.BufferAttribute(soup, 3));
       const m = new THREE.Mesh(g, mat(color, op));
       m.renderOrder = order; hwGroup.add(m);
+      if (soup.length > 9 * 40000) return; // a very fine shape: finding its edges would make dragging slow
       const e = new THREE.LineSegments(new THREE.EdgesGeometry(g, 30), new THREE.LineBasicMaterial({ color, transparent: true, opacity: on ? 0.9 : 0.5, depthTest: false }));
       e.renderOrder = order + 1; hwGroup.add(e);
     };
@@ -3116,7 +3395,7 @@ function renderHwList() {
     const li = document.createElement('li');
     const on = h.id === Hw.sel;
     li.className = 'krow' + (on ? ' sel' : '');
-    li.innerHTML = `<span class="car">${on ? '▾' : '▸'}</span><span class="nm">${h.type === 'dowel' ? 'Dowel' : 'Nut'} ${i + 1} <small>${hwTxt(h)}</small></span><span class="sz">${h.type === 'dowel' ? (h.through ? 'through' : f1(h.depth) + ' deep') : (h.insert === 'side' ? 'side slot' : 'straight')}</span>${h.warn ? `<span class="warn" title="${h.warn}">⚠</span>` : ''}`;
+    li.innerHTML = `<span class="car">${on ? '▾' : '▸'}</span><span class="nm">${h.type === 'box' && h.w !== h.l ? 'Rectangle' : HW_NAME[h.type]} ${i + 1} <small>${hwTxt(h)}</small></span><span class="sz">${h.type === 'shape' ? f1(h.sink) + ' in' : h.type !== 'nut' ? (h.through ? 'through' : f1(h.depth) + ' deep') : (h.insert === 'side' ? 'side slot' : 'straight')}</span>${h.warn ? `<span class="warn" title="${h.warn}">⚠</span>` : ''}`;
     const x = document.createElement('button');
     x.className = 'x'; x.textContent = '×'; x.title = 'Delete this hole';
     x.addEventListener('click', (e) => { e.stopPropagation(); hwDelete(h); });
@@ -3134,11 +3413,26 @@ function syncHwUI() {
     const ck = S.mesh ? hwCheck(h) : null;
     $('hwDowelRows').hidden = h.type !== 'dowel';
     $('hwNutRows').hidden = h.type !== 'nut';
+    $('hwBoxRows').hidden = h.type !== 'box';
+    $('hwShapeRows').hidden = h.type !== 'shape';
+    $('hwKeepRow').hidden = !hwCutout(h);
+    if (hwCutout(h)) $('hwKeep').checked = h.keep;
     if (h.type === 'dowel') {
       set('hwD', h.d); set('hwDGap', h.gap); set('hwDepth', h.depth);
       $('hwDSel').value = geo.DOWELS.includes(h.d) ? String(h.d) : 'other';
       $('hwThrough').checked = h.through;
       $('hwDepth').disabled = h.through;
+    } else if (h.type === 'box') {
+      set('hwBW', h.w); set('hwBL', h.l); set('hwBGap', h.gap); set('hwBDepth', h.depth);
+      $('hwBThrough').checked = h.through;
+      $('hwBDepth').disabled = h.through;
+    } else if (h.type === 'shape') {
+      $('hwShName').textContent = h.shape.name;
+      ['hwSX', 'hwSY', 'hwSZ'].forEach((id, i) => set(id, +h.size[i].toFixed(2)));
+      set('hwSink', h.sink); set('hwSGap', h.gap);
+      $('hwSLock').checked = h.lock; $('hwLead').value = h.lead; $('hwStraight').value = h.straight ? '1' : '0';
+      $('hwSFile').disabled = h.size.every((v, i) => Math.abs(v - h.shape.size[i]) < 0.005);
+      $('hwUnder').hidden = h.straight || !geo.shapeUndercut(hwSpec(h));
     } else {
       $('hwNut').value = h.nut; set('hwNGap', h.gap); set('hwNDepth', h.nutDepth); set('hwPast', h.past);
       $('hwInsert').value = h.insert; $('hwBolt').value = h.bolt; $('hwPlug').checked = h.plug;
@@ -3150,16 +3444,34 @@ function syncHwUI() {
       $('hwSide').value = h.sideKey;
     }
     $('hwDir').value = h.dirMode;
-    set('hwPx', f1(h.P.x)); set('hwPy', f1(h.P.y)); set('hwPz', f1(h.P.z));
+    hwEnsure(h);
+    for (const ax of ['x', 'y', 'z']) {
+      const id = 'hwP' + ax, r = $(id + 'R');
+      set(id, h.P[ax].toFixed(2));
+      r.min = (h.P0[ax] - HW_SPAN).toFixed(2); r.max = (h.P0[ax] + HW_SPAN).toFixed(2);
+      if (document.activeElement !== r) r.value = h.P[ax];
+    }
+    for (const [id, v] of [['hwTP', h.tp], ['hwTQ', h.tq], ['hwSpin', h.spin]]) {
+      set(id, +(+v).toFixed(1));
+      if (document.activeElement !== $(id + 'R')) $(id + 'R').value = v;
+    }
+    const tb = hwTiltBasis(h);
+    $('hwTPLabel').textContent = `Tilt towards ${jtAxisName(tb.u)} (°)`;
+    $('hwTQLabel').textContent = `Tilt towards ${jtAxisName(tb.v)} (°)`;
+    $('hwSpinRows').hidden = h.type === 'dowel';
+    $('hwSpinLabel').textContent = h.type === 'nut' ? 'Nut turned (°)' : 'Turned (°)';
+    const off = h.P.distanceTo(h.P0), lean = Math.hypot(h.tp, h.tq);
+    $('hwPosSum').textContent = (off < 0.005 ? 'where you clicked' : `${off.toFixed(2)} mm from the click`) + (lean > 0.05 ? ' · tilted' : '') + (h.type !== 'dowel' && Math.abs(h.spin) > 0.05 ? ' · turned' : '');
     $('hwSize').textContent = hwHoleTxt(h);
     const w = $('hwWall');
-    if (!ck || ck.outside) { w.textContent = 'not inside the model: move it'; h.warn = 'This hole isn’t inside the model.'; }
+    if (!ck && hwCutout(h)) w.textContent = '–';
+    else if (!ck || ck.outside) { w.textContent = 'not inside the model: move it'; h.warn = 'This hole isn’t inside the model.'; }
     else {
       const thin = ck.wall < 1.2;
-      w.textContent = `${f1(Math.max(ck.wall, 0))} mm${ck.wall <= 0 ? ' · breaks through the side' : thin ? ' · too thin' : ''}`;
+      w.textContent = `${f1(Math.max(ck.wall, 0))} mm${ck.wall <= 0 ? (hwCutout(h) ? ' · open at the side' : ' · breaks through the side') : thin ? ' · too thin' : ''}`;
       if (ck.wall <= 0) h.warn = 'The hole breaks out through the side of the model here.';
       else if (thin) h.warn = 'The wall around this hole is very thin.';
-      if (ck.outFar) h.warn = (h.warn ? h.warn + ' ' : '') + 'The hole comes out the far side: make it shorter, or tick “all the way through”.';
+      if (ck.outFar) h.warn = (h.warn ? h.warn + ' ' : '') + 'The hole comes out the far side: make it shorter' + (h.type === 'shape' ? '.' : ', or tick “all the way through”.');
       if (ck.outFar) w.textContent += ' · comes out the far side';
     }
     w.style.color = h.warn ? 'var(--warn)' : '';
@@ -3175,16 +3487,23 @@ function syncHwUI() {
   $('hwProps').hidden = !h;
   $('hwAddDowel').classList.toggle('active', Hw.picking === 'dowel');
   $('hwAddNut').classList.toggle('active', Hw.picking === 'nut');
+  $('hwAddBox').classList.toggle('active', Hw.picking === 'box');
+  $('hwAddShape').classList.toggle('active', Hw.picking === 'shape');
   $('hwMove').classList.toggle('active', Hw.picking === 'move');
   $('hwCut').disabled = !S.geometry || !Hw.items.length;
   $('hwCut').textContent = Hw.items.length > 1 ? `Cut the ${Hw.items.length} holes` : 'Cut the hole';
   renderHwList();
 }
-const hwChanged = () => { syncHwUI(); drawHardware(); };
+const hwChanged = () => { syncHwUI(); drawHardware(); hwGizSync(); };
+/** Holes made before fine-tuning existed get its fields. */
+function hwEnsure(h) {
+  if (!h.P0) h.P0 = h.P.clone();
+  h.tp ??= 0; h.tq ??= 0; h.spin ??= 0;
+}
 
 function hwReset() { Hw.items = []; Hw.sel = null; if (Hw.picking) setHwPick(null); hwChanged(); }
 function hwTransform(M) {
-  for (const h of Hw.items) { h.P.applyMatrix4(M); h.n.transformDirection(M); }
+  for (const h of Hw.items) { h.P.applyMatrix4(M); h.P0?.applyMatrix4(M); h.n.transformDirection(M); }
   hwChanged();
 }
 function hwDelete(h) { Hw.items = Hw.items.filter((x) => x !== h); if (Hw.sel === h.id) Hw.sel = null; hwChanged(); }
@@ -3194,11 +3513,12 @@ function setHwPick(which) {
   const banner = $('placeBanner');
   if (which) {
     if (banner.dataset.oldH === undefined) banner.dataset.oldH = banner.textContent;
-    banner.textContent = which === 'dowel' ? 'Click the model where the rod goes in · Esc to cancel' : which === 'nut' ? 'Click the model where the bolt goes in · Esc to cancel' : 'Click the model to move the hole there · Esc to cancel';
+    banner.textContent = which === 'dowel' ? 'Click the model where the rod goes in · Esc to cancel' : which === 'nut' ? 'Click the model where the bolt goes in · Esc to cancel' : which === 'box' ? 'Click the model where the square hole goes in · Esc to cancel' : which === 'shape' ? `Click the model where ${Hw.next.shape.name} goes in · Esc to cancel` : 'Click the model to move the hole there · Esc to cancel';
   } else if (banner.dataset.oldH !== undefined) { banner.textContent = banner.dataset.oldH; delete banner.dataset.oldH; }
   banner.hidden = !which;
   viewer.el.main.style.cursor = which ? 'crosshair' : '';
   syncHwUI();
+  hwGizSync();
 }
 window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && Hw.picking) setHwPick(null); });
 
@@ -3220,17 +3540,25 @@ function pickHwAt(e) {
   const which = Hw.picking;
   if (which === 'move') {
     const h = hwSel();
-    if (h) { h.P = hit.point.clone(); h.n = n; h.part = part; if (h.dirMode !== 'normal') h.dirMode = nearestAxis(n); h.sideKey = null; }
+    if (h) { h.P = hit.point.clone(); h.P0 = h.P.clone(); h.n = n; h.part = part; if (h.dirMode !== 'normal') h.dirMode = nearestAxis(n); h.tp = 0; h.tq = 0; h.sideKey = null; }
     setHwPick(null); hwChanged();
     return;
   }
-  const h = { id: ++Hw.seq, type: which, P: hit.point.clone(), n, part, dirMode: nearestAxis(n), sideKey: null, ...structuredClone(Hw[which]) };
+  const h = { id: ++Hw.seq, type: which, P: hit.point.clone(), P0: hit.point.clone(), n, part, dirMode: nearestAxis(n), tp: 0, tq: 0, spin: 0, sideKey: null, ...structuredClone(Hw[which]) };
+  if (which === 'shape') {
+    const { shape, like } = Hw.next;
+    Object.assign(h, { shape, size: like ? like.size.slice() : shape.size.slice(), lead: like ? like.lead : 'auto', sink: 1 });
+    // to begin with: as deep as the shape is tall, but no deeper than the middle of the model there
+    const d = hwDir(h), far = castFrom(h.P.clone().addScaledVector(d, 0.01), d);
+    h.sink = like ? like.sink : Math.max(0.5, Math.round(Math.min(geo.shapeHeight({ size: h.size, lead: HW_DIRS[hwLeadKey(h)] }), far?.inside ? far.dist / 2 : Infinity) * 10) / 10);
+  }
   Hw.items.push(h);
   Hw.sel = h.id;
   setHwPick(null);
   if (h.type === 'nut') h.sideKey = bestSide(h);
   hwChanged();
   const ck = hwCheck(h);
+  if (!ck) return;
   if (ck.outside) toast('That spot doesn’t lead into the model in this direction. Pick another direction, or click somewhere else.', true, 6000);
   else if (ck.wall < 1.2 && ck.fit != null) toast(`Only ${f1(Math.max(ck.wall, 0))} mm of wall is left around it here. ${h.type === 'dowel' ? `A ${ck.fit} mm rod would fit.` : `An ${ck.fit} nut would fit.`} Press “Centre it” to move it into the middle, or use the smaller size.`, true, 8000);
 }
@@ -3238,7 +3566,7 @@ function pickHwAt(e) {
 /** Move the hole sideways to the middle of that bit of the model (where it is a few mm in). */
 function hwCentre(h) {
   const d = hwDir(h);
-  const depth = h.type === 'dowel' ? Math.min(h.through ? 10 : h.depth / 2, 10) : h.nutDepth + hwNut(h).m / 2;
+  const depth = h.type === 'dowel' ? Math.min(h.through ? 10 : h.depth / 2, 10) : h.type === 'box' ? Math.min(h.through ? 10 : h.depth / 2, 10) : h.type === 'shape' ? Math.min(h.sink / 2, 10) : h.nutDepth + hwNut(h).m / 2;
   let c = h.P.clone().addScaledVector(d, Math.max(depth, 1));
   for (let it = 0; it < 8; it++) {
     const r = roomAround(c, d, 24);
@@ -3257,6 +3585,50 @@ function hwCentre(h) {
 
 $('hwAddDowel').addEventListener('click', () => { if (S.geometry) setHwPick(Hw.picking === 'dowel' ? null : 'dowel'); });
 $('hwAddNut').addEventListener('click', () => { if (S.geometry) setHwPick(Hw.picking === 'nut' ? null : 'nut'); });
+$('hwAddBox').addEventListener('click', () => { if (S.geometry) setHwPick(Hw.picking === 'box' ? null : 'box'); });
+$('hwAddShape').addEventListener('click', () => {
+  if (!S.geometry) return;
+  if (Hw.picking === 'shape') setHwPick(null); else $('hwShapeInput').click();
+});
+$('hwShapeInput').addEventListener('change', async (e) => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) await hwLoadShape(fs); });
+$('hwShapeAgain').addEventListener('click', () => { const h = hwSel(); if (h?.type === 'shape') { Hw.next = { shape: h.shape, like: h }; setHwPick('shape'); } });
+/** Read a second file as a cutter. The open model is left alone. */
+async function hwLoadShape(files) {
+  const file = files.find((f) => ACCEPTED.includes(extOf(f.name)));
+  if (!file) { toast(`Can’t open “${files[0].name}” as a shape. Use a 3D file such as STL, STEP, 3MF or OBJ.`, true); return; }
+  setHwPick(null);
+  busy(`Reading ${file.name}…`);
+  await paint();
+  try {
+    const r = await loadAny(file, files.filter((f) => f !== file));
+    const k = UNIT_MM[r.units];
+    let soup = r.soup, note = '';
+    if (k !== 1) for (let i = 0; i < soup.length; i++) soup[i] *= k;
+    if (r.yUp) soup = geo.transformSoup(soup, new THREE.Matrix4().makeRotationX(Math.PI / 2));
+    let shape;
+    try { shape = await geo.shapeFromSoup(soup); } catch (e1) { // open or untidy mesh: mend it, then as a last resort rebuild it
+      busy(`Repairing ${file.name}…`);
+      await paint();
+      const { geometry } = repair.repairGeometry(geo.geometryFromSoup(soup.slice()));
+      note = ' It had holes or loose edges, so it was repaired first: check the pink shape.';
+      try { shape = await geo.shapeFromSoup(geo.soupFromGeometry(geometry)); } catch (e2) {
+        try { shape = await geo.shapeFromSoup(geo.soupFromGeometry(await repair.rebuildSolid(geometry))); } catch (e3) {
+          console.error(e1, e2, e3);
+          throw new Error(`${file.name} isn’t a closed solid and couldn’t be repaired, so it can’t be used to cut. Open it as a model, press Repair model, export it and pick that file.`);
+        }
+        note = ' It was too open to mend, so it was rebuilt: fine detail is smoothed. Check the pink shape.';
+      }
+    }
+    shape.name = file.name;
+    Hw.next = { shape };
+    setHwPick('shape');
+    const big = Math.max(...shape.size), odd = big < 2 || big > 1000;
+    toast(`${file.name} is ${shape.size.map(f1).join(' × ')} mm. Click the model where it goes in, then set its real size.${odd ? ' That size looks odd: measure the real thing and type it in.' : ''}${note}`, !!note || odd, 9000);
+  } catch (e) {
+    console.error(e);
+    toast(e.message || String(e), true, 10000);
+  } finally { busy(false); }
+}
 $('hwMove').addEventListener('click', () => { if (hwSel()) setHwPick(Hw.picking === 'move' ? null : 'move'); });
 $('hwCentre').addEventListener('click', () => { const h = hwSel(); if (h) hwCentre(h); });
 $('hwDel').addEventListener('click', () => { const h = hwSel(); if (h) hwDelete(h); });
@@ -3275,6 +3647,20 @@ const hwNum = (id, prop, lo, hi) => $(id).addEventListener('input', (e) => {
   if (Number.isFinite(v)) hwSet({ [prop]: Math.min(Math.max(v, lo), hi) });
 });
 hwNum('hwD', 'd', 1, 60); hwNum('hwDGap', 'gap', 0, 5); hwNum('hwDepth', 'depth', 1, 2000);
+hwNum('hwBW', 'w', 0.5, 1000); hwNum('hwBL', 'l', 0.5, 1000); hwNum('hwBGap', 'gap', 0, 5); hwNum('hwBDepth', 'depth', 0.1, 2000);
+$('hwBThrough').addEventListener('change', (e) => hwSet({ through: e.target.checked }));
+hwNum('hwSink', 'sink', 0.1, 2000); hwNum('hwSGap', 'gap', 0, 5);
+['hwSX', 'hwSY', 'hwSZ'].forEach((id, i) => $(id).addEventListener('input', (e) => {
+  const h = hwSel(), v = parseFloat(e.target.value);
+  if (h?.type !== 'shape' || !(v > 0)) return;
+  const to = Math.min(Math.max(v, 0.1), 2000);
+  hwSet({ size: h.lock ? h.size.map((o, j) => (j === i ? to : (h.size[j] * to) / h.size[i])) : h.size.map((o, j) => (j === i ? to : o)) });
+}));
+$('hwSLock').addEventListener('change', (e) => hwSet({ lock: e.target.checked }));
+$('hwSFile').addEventListener('click', () => { const h = hwSel(); if (h?.type === 'shape') hwSet({ size: h.shape.size.slice() }); });
+$('hwLead').addEventListener('change', (e) => hwSet({ lead: e.target.value }));
+$('hwStraight').addEventListener('change', (e) => hwSet({ straight: e.target.value === '1' }));
+$('hwKeep').addEventListener('change', (e) => hwSet({ keep: e.target.checked }));
 hwNum('hwNGap', 'gap', 0, 2); hwNum('hwNDepth', 'nutDepth', 0, 500); hwNum('hwPast', 'past', 0, 500);
 $('hwDSel').addEventListener('change', (e) => { if (e.target.value !== 'other') hwSet({ d: parseFloat(e.target.value) }); else $('hwD').focus(); });
 $('hwThrough').addEventListener('change', (e) => hwSet({ through: e.target.checked }));
@@ -3283,13 +3669,109 @@ $('hwInsert').addEventListener('change', (e) => hwSet({ insert: e.target.value }
 $('hwBolt').addEventListener('change', (e) => hwSet({ bolt: e.target.value }));
 $('hwPlug').addEventListener('change', (e) => hwSet({ plug: e.target.checked }));
 $('hwSide').addEventListener('change', (e) => { const h = hwSel(); if (h) { h.sideKey = e.target.value; hwChanged(); } });
-$('hwDir').addEventListener('change', (e) => { const h = hwSel(); if (h) { h.dirMode = e.target.value; h.sideKey = null; hwChanged(); } });
-for (const ax of ['x', 'y', 'z']) {
-  $('hwP' + ax).addEventListener('input', (e) => {
-    const v = parseFloat(e.target.value), h = hwSel();
-    if (h && Number.isFinite(v)) { h.P[ax] = v; hwChanged(); }
-  });
+$('hwDir').addEventListener('change', (e) => { const h = hwSel(); if (h) { h.dirMode = e.target.value; h.tp = 0; h.tq = 0; h.sideKey = null; hwChanged(); } });
+// Fine-tune: type a number, drag the slider (±HW_SPAN mm around the clicked spot), − / + by the chosen step, or the handles
+let hwStep = 0.1, hwStepDeg = 0.5;
+function hwMoveTo(ax, v) {
+  const h = hwSel();
+  if (!h || !Number.isFinite(v)) return;
+  hwEnsure(h);
+  if (ax === 'spin') h.spin = Math.round((((v + 180) % 360 + 360) % 360 - 180) * 100) / 100;
+  else if (ax === 'tp' || ax === 'tq') h[ax] = Math.round(Math.min(80, Math.max(-80, v)) * 100) / 100;
+  else h.P[ax] = Math.round(v * 100) / 100;
+  hwChanged();
 }
+for (const [ax, key] of [['TP', 'tp'], ['TQ', 'tq'], ['Spin', 'spin'], ['Px', 'x'], ['Py', 'y'], ['Pz', 'z']]) {
+  $('hw' + ax).addEventListener('input', (e) => hwMoveTo(key, parseFloat(e.target.value)));
+  $('hw' + ax).addEventListener('change', () => syncHwUI());
+  $('hw' + ax + 'R').addEventListener('input', (e) => hwMoveTo(key, parseFloat(e.target.value)));
+}
+document.querySelectorAll('[data-hn]').forEach((b) => {
+  let t = 0;
+  const go = () => {
+    const h = hwSel(), k = b.dataset.hn;
+    if (!h) return;
+    hwEnsure(h);
+    const deg = k === 'tp' || k === 'tq' || k === 'spin';
+    hwMoveTo(k, (deg ? h[k] : h.P[k]) + +b.dataset.d * (deg ? hwStepDeg : hwStep));
+  };
+  const stop = () => { clearTimeout(t); clearInterval(t); t = 0; };
+  b.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    go(); stop();
+    t = setTimeout(() => { t = setInterval(go, 90); }, 380);
+  });
+  for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, stop);
+  b.addEventListener('click', (e) => { if (e.detail === 0) go(); }); // keyboard
+});
+document.querySelectorAll('.hwStep button').forEach((b) => b.addEventListener('click', () => {
+  hwStep = +b.dataset.js; hwStepDeg = +b.dataset.jd;
+  document.querySelectorAll('.hwStep button').forEach((x) => x.classList.toggle('on', x === b));
+}));
+$('hwPosBack').addEventListener('click', () => { const h = hwSel(); if (h?.P0) { h.P.copy(h.P0); hwChanged(); } });
+$('hwTiltBack').addEventListener('click', () => { const h = hwSel(); if (h) { h.tp = 0; h.tq = 0; h.spin = 0; hwChanged(); } });
+
+// Handles in the 3D view (three.js TransformControls): arrows move the hole, rings turn it.
+const hwGiz = { mode: 'translate', dragging: false, raf: 0, obj: new THREE.Object3D() };
+viewer.scene.add(hwGiz.obj);
+hwGiz.tc = new TransformControls(viewer.mainCam, viewer.el.main);
+hwGiz.tc.setSize(0.8);
+hwGiz.helper = hwGiz.tc.getHelper();
+hwGiz.helper.visible = false;
+viewer.scene.add(hwGiz.helper);
+hwGiz.tc.addEventListener('change', () => viewer.requestRender());
+hwGiz.tc.addEventListener('dragging-changed', (e) => {
+  hwGiz.dragging = e.value;
+  viewer.controls.enabled = !e.value;
+  if (!e.value) hwChanged(); // settle: full update once let go
+});
+hwGiz.tc.addEventListener('objectChange', () => {
+  const h = hwSel();
+  if (!h) return;
+  hwEnsure(h);
+  const o = hwGiz.obj;
+  if (hwGiz.tc.mode === 'translate') h.P.set(...['x', 'y', 'z'].map((a) => Math.round(o.position[a] * 100) / 100));
+  else {
+    o.updateMatrix();
+    const X = new THREE.Vector3(), Y = new THREE.Vector3(), Z = new THREE.Vector3();
+    o.matrix.extractBasis(X, Y, Z);
+    const mode = h.dirMode, lead = h.type === 'shape' ? hwLeadKey(h) : null;
+    hwReadTilt(h, Z.normalize());
+    if (lead && h.dirMode !== mode) h.lead = lead; // leaned past 80°: the same side still goes in first
+    if (h.type !== 'dowel') { // the turn about the bolt, from where the slot side would be with no turn
+      const z = hwDir(h), bx = hwBaseX(h);
+      X.addScaledVector(z, -X.dot(z)).normalize();
+      h.spin = Math.round((Math.atan2(new THREE.Vector3().crossVectors(bx, X).dot(z), bx.dot(X)) * 180) / Math.PI * 10) / 10;
+    }
+  }
+  if (hwGiz.raf) return; // the slow parts at most once a frame
+  hwGiz.raf = requestAnimationFrame(() => { hwGiz.raf = 0; syncHwUI(); drawHardware(); });
+});
+/** Put the handles on the selected hole (or hide them). */
+function hwGizSync() {
+  const h = hwSel(), tc = hwGiz.tc;
+  const on = !!h && cutTab === 'hardware' && hwGiz.mode !== 'off' && !Hw.picking && !!S.geometry;
+  if (!on) { if (tc.object) tc.detach(); hwGiz.helper.visible = false; viewer.requestRender(); return; }
+  tc.setMode(hwGiz.mode);
+  tc.setSpace(hwGiz.mode === 'rotate' ? 'local' : 'world');
+  if (!hwGiz.dragging) {
+    hwEnsure(h);
+    const z = hwDir(h), x = h.type !== 'dowel' ? hwSideVec(h) : jtBaseX(z);
+    x.addScaledVector(z, -x.dot(z)).normalize();
+    new THREE.Matrix4().makeBasis(x, new THREE.Vector3().crossVectors(z, x), z).setPosition(h.P)
+      .decompose(hwGiz.obj.position, hwGiz.obj.quaternion, new THREE.Vector3());
+    hwGiz.obj.updateMatrixWorld(true);
+  }
+  if (tc.object !== hwGiz.obj) tc.attach(hwGiz.obj);
+  hwGiz.helper.visible = true;
+  viewer.requestRender();
+}
+document.querySelectorAll('.hwGiz button').forEach((b) => b.addEventListener('click', () => {
+  hwGiz.mode = b.dataset.g;
+  document.querySelectorAll('.hwGiz button').forEach((x) => x.classList.toggle('on', x === b));
+  hwGizSync();
+}));
 $('hwFit').addEventListener('click', (e) => {
   const h = hwSel(), f = e.currentTarget.dataset.fit;
   if (h) hwSet(h.type === 'dowel' ? { d: parseFloat(f) } : { nut: f });
@@ -3298,8 +3780,8 @@ $('hwUndo').addEventListener('click', () => undo());
 
 async function cutHardwareHoles() {
   if (!S.geometry || !Hw.items.length) return;
-  if (bodyDims().length() < 15) { toast('This model is only a few millimetres across. Set its real size first (Size boxes at the top): the rods and nuts are real millimetres.', true, 8000); return; }
-  const bad = Hw.items.filter((h) => { const ck = hwCheck(h); return ck.outside || ck.wall <= 0; });
+  if (bodyDims().length() < 15) { toast('This model is only a few millimetres across. Set its real size first (Size boxes at the top): the sizes here are real millimetres.', true, 8000); return; }
+  const bad = Hw.items.filter((h) => { const ck = hwCheck(h); return !ck || ck.outside || (ck.wall <= 0 && h.type !== 'shape'); }); // a stand is often wider than the foot it goes in
   if (bad.length) {
     const go = await askUser(`${bad.length === 1 ? 'One hole breaks' : bad.length + ' holes break'} out through the side of the model, or ${bad.length === 1 ? 'isn’t' : 'aren’t'} inside it (marked ⚠). Cut anyway?`, 'Cut anyway', 'Cancel');
     if (!go) return;
@@ -3314,22 +3796,689 @@ async function cutHardwareHoles() {
     const res = await geo.cutHardware(parts, specs, async (m) => { busy(m); await paint(); });
     if (!S.partNames && parts.length === 1) names = [(S.name || 'model').replace(/\.[^.]+$/, '')];
     const taken = new Set([...names, ...S.hidden.map((h) => h.name)]);
-    const plugNames = res.plugs.map(() => { let i = 1; while (taken.has('slot_piece_' + String(i).padStart(2, '0'))) i++; const nm = 'slot_piece_' + String(i).padStart(2, '0'); taken.add(nm); return nm; });
+    const plugNames = res.plugs.map((p) => { const base = specs[p.item].type === 'nut' ? 'slot_piece_' : 'cut_piece_'; let i = 1; while (taken.has(base + String(i).padStart(2, '0'))) i++; const nm = base + String(i).padStart(2, '0'); taken.add(nm); return nm; });
+    const slots = plugNames.filter((n) => n.startsWith('slot_')), kept = plugNames.filter((n) => n.startsWith('cut_'));
     pushUndo(snap);
     busy('Building the model…');
     await paint();
     rebuildFromParts([...res.parts, ...res.plugs.map((p) => p.soup)], [...names, ...plugNames]);
-    const nD = specs.filter((s) => s.type === 'dowel').length, nN = specs.length - nD;
-    const what = [nD ? `${nD} dowel hole${nD === 1 ? '' : 's'}` : '', nN ? `${nN} nut pocket${nN === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
+    const what = [['dowel', 'dowel hole'], ['nut', 'nut pocket'], ['box', 'square hole'], ['shape', 'shape cut-out']]
+      .map(([t, nm]) => { const n = specs.filter((s) => s.type === t).length; return n ? `${n} ${nm}${n === 1 ? '' : 's'}` : ''; }).filter(Boolean).join(', ').replace(/, ([^,]*)$/, ' and $1');
     Hw.items = []; Hw.sel = null;
     hwChanged();
-    toast(`Cut ${what}.${plugNames.length ? ` The slot piece${plugNames.length === 1 ? ' is' : 's are'} now ${plugNames.length === 1 ? 'a part' : 'parts'} of ${plugNames.length === 1 ? 'its' : 'their'} own (${plugNames.join(', ')}): slide the nut in, then the piece, and glue it.` : ''}${res.notes.length ? '\n⚠ ' + res.notes.join('\n⚠ ') : ''}`, res.notes.length > 0, 12000);
+    toast(`Cut ${what}.${slots.length ? ` The slot piece${slots.length === 1 ? ' is' : 's are'} now ${slots.length === 1 ? 'a part' : 'parts'} of ${slots.length === 1 ? 'its' : 'their'} own (${slots.join(', ')}): slide the nut in, then the piece, and glue it.` : ''}${kept.length ? ` Kept what came out as ${kept.join(', ')}.` : ''}${res.notes.length ? '\n⚠ ' + res.notes.join('\n⚠ ') : ''}`, res.notes.length > 0, 12000);
   } catch (e) {
     console.error(e);
     toast('Cutting the holes failed: ' + (e.message || e), true, 10000);
   } finally { busy(false); }
 }
 $('hwCut').addEventListener('click', cutHardwareHoles);
+
+// ------------------------------------------------------------------ ball joints: a ball, a cup (or two) and a screw, slid into pockets in two limbs
+// Click a limb where it should bend. The joint sits in the middle of the limb there, sized to fit it; the screw size steps
+// M1..M5 with the ball. Blue / green / orange previews are the printed pieces, pink is what comes out of the limbs.
+const Jt = { items: [], sel: null, seq: 0, picking: null, addKind: 'ball', wasm: null, cache: new Map(), last: { ball: {}, hinge: {}, tube: {} } };
+/** Which of the three buttons a joint came from. */
+const jtKind = (h) => (h.shape === 'tube' ? 'tube' : h.kind === 'hinge' ? 'hinge' : 'ball');
+const jtGroup = new THREE.Group();
+jtGroup.visible = false;
+viewer.scene.add(jtGroup);
+// Handles in the 3D view (three.js TransformControls): arrows move the joint, rings turn it.
+const jtGiz = { mode: 'rotate', dragging: false, raf: 0 };
+jtGiz.obj = new THREE.Object3D();
+viewer.scene.add(jtGiz.obj);
+jtGiz.tc = new TransformControls(viewer.mainCam, viewer.el.main);
+jtGiz.tc.setSize(0.8);
+jtGiz.helper = jtGiz.tc.getHelper();
+jtGiz.helper.visible = false;
+viewer.scene.add(jtGiz.helper);
+jtGiz.tc.addEventListener('change', () => viewer.requestRender());
+jtGiz.tc.addEventListener('dragging-changed', (e) => {
+  jtGiz.dragging = e.value;
+  viewer.controls.enabled = !e.value;
+  if (!e.value) jtChanged(); // settle: full update once let go
+});
+jtGiz.tc.addEventListener('objectChange', () => {
+  const h = jtSel();
+  if (!h) return;
+  jtEnsure(h);
+  const o = jtGiz.obj;
+  if (jtGiz.tc.mode === 'translate') {
+    h.C.set(...['x', 'y', 'z'].map((a) => Math.round(o.position[a] * 100) / 100));
+  } else {
+    o.updateMatrix();
+    const X = new THREE.Vector3(), Y = new THREE.Vector3(), Z = new THREE.Vector3();
+    o.matrix.extractBasis(X, Y, Z);
+    h.A.copy(Z.normalize());
+    jtReadTilt(h);
+    jtApplyTilt(h); // the rounded tilt is what counts
+    const z = h.A, bx = jtBaseX(z), x0 = h.flip ? X.negate() : X;
+    x0.addScaledVector(z, -x0.dot(z)).normalize();
+    h.turn = Math.round((Math.atan2(new THREE.Vector3().crossVectors(bx, x0).dot(z), bx.dot(x0)) * 180) / Math.PI * 10) / 10;
+  }
+  if (jtGiz.raf) return; // the slow parts at most once a frame
+  jtGiz.raf = requestAnimationFrame(() => { jtGiz.raf = 0; const s = jtSel(); if (s) { jtMeasure(s); jtTails(s); } jtChanged(); });
+});
+const jtSel = () => Jt.items.find((h) => h.id === Jt.sel) || null;
+const jtLoad = () => { if (!Jt.wasm) geo.getManifold().then((w) => { Jt.wasm = w; drawJoints(); }); };
+
+/** Ball size that makes the joint about as wide as the limb (room = middle of the limb to its nearest side). */
+function jtAutoBall(h) {
+  const room = h.room.min, gap = h.gap;
+  if (h.style === 'slide') { // the biggest whose round body stays inside the limb; a glued-in one leaves a wall round its pocket
+    let b = 3;
+    while (b < 60 && joint.jointDims({ ...h, ball: b + 0.5 }).Ro <= room * (h.merge === 'both' ? 0.92 : 0.75)) b += 0.5;
+    return b;
+  }
+  const Ro = room * 0.95;
+  const R = Ro - gap - 1 <= 3.57 ? Ro - gap - 1 : (Ro - gap) / 1.28;
+  return Math.max(3, Math.round(R * 4) / 2);
+}
+/** Size a new hinge to its limb: knuckles that leave the swing room inside the limb's thickness, and most of its width along the bolt. */
+function jtAutoHinge(h) {
+  const wy = h.wy ?? h.room.min, wx = h.wx ?? h.room.min;
+  if (h.shape === 'tube') { // a round bar just inside the limb's nearest sides; a glued-in one leaves a wall round its pocket
+    h.knuckle = Math.min(60, Math.max(6, Math.floor(2 * Math.min(wx, wy, h.room.min) * (h.merge === 'both' ? 0.92 : 0.75) * 2) / 2));
+    return;
+  }
+  // the room the leaves swing in is about 1.8 × the knuckle radius (+ the clearances); keep it 0.5 mm inside the limb
+  h.knuckle = Math.min(60, Math.max(5, Math.floor(((2 * (wy - 0.5 - h.clear - h.gap)) / 1.8) * 2) / 2));
+  h.width = Math.min(200, Math.max(Math.round(h.knuckle * 1.4 * 2) / 2, Math.floor(2 * wx * 0.8 * 2) / 2));
+  // wide enough for a good wall behind the nut and the head
+  for (let i = 0; i < 400; i++) { const D = joint.jointDims(h); if (!D.weak && !D.wallX) break; h.width += 0.5; }
+}
+const jtSizeKey = (h) => [h.ball, h.knuckle, h.width].join();
+/** Size a joint to its limb, and remember that size so a later change by hand is noticed. */
+function jtAutoSize(h) {
+  if (h.kind === 'hinge') jtAutoHinge(h);
+  else h.ball = jtAutoBall(h);
+  h.sized = jtSizeKey(h);
+}
+/** Screw direction at turn 0 for a limb along z: world X (or Y) laid flat across the limb. */
+function jtBaseX(z) {
+  const ref = Math.abs(z.x) < 0.8 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+  return ref.addScaledVector(z, -ref.dot(z)).normalize();
+}
+/** Tilt: the limb axis as the click found it (A0) leaned by tp and tq degrees, towards the two directions across it. */
+function jtTiltBasis(h) {
+  const w = h.A0.clone().normalize(), u = jtBaseX(w), v = new THREE.Vector3().crossVectors(w, u);
+  return { u, v, w };
+}
+function jtApplyTilt(h) {
+  const { u, v, w } = jtTiltBasis(h), r = Math.PI / 180;
+  h.A = w.multiplyScalar(1).addScaledVector(u, Math.tan(h.tp * r)).addScaledVector(v, Math.tan(h.tq * r)).normalize();
+}
+/** The other way round: tp/tq from h.A (starting again from the current axis if it has leaned over 80°). */
+function jtReadTilt(h) {
+  let { u, v, w } = jtTiltBasis(h);
+  if (h.A.dot(w) < Math.cos((80 * Math.PI) / 180) * 0.99) { h.A0 = h.A.clone(); ({ u, v, w } = jtTiltBasis(h)); }
+  const d = 180 / Math.PI, aw = h.A.dot(w);
+  h.tp = Math.round(Math.atan2(h.A.dot(u), aw) * d * 10) / 10;
+  h.tq = Math.round(Math.atan2(h.A.dot(v), aw) * d * 10) / 10;
+}
+/** Which world axis a direction mostly runs along, for the tilt labels. */
+const jtAxisName = (d) => { const a = [Math.abs(d.x), Math.abs(d.y), Math.abs(d.z)]; return 'XYZ'[a.indexOf(Math.max(...a))]; };
+/** Make sure a joint has the tilt fields (joints made before tilting existed). */
+function jtEnsure(h) {
+  if (!h.A0) { h.A0 = h.A.clone(); h.tp = 0; h.tq = 0; }
+  if (!h.C0) h.C0 = h.C.clone();
+  h.angA ??= 0; h.angB ??= 0;
+}
+/** The joint's frame: x = the screw (head side), z = along the limb towards the ball. */
+function jtFrame(h) {
+  const z = h.A.clone().normalize();
+  const x = jtBaseX(z).applyAxisAngle(z, (h.turn * Math.PI) / 180);
+  if (h.flip) x.negate();
+  const y = new THREE.Vector3().crossVectors(z, x);
+  return new THREE.Matrix4().makeBasis(x, y, z).setPosition(h.C);
+}
+/** How far the limbs are bent at the joint already (degrees, 0 = straight). */
+const jtPose = (h) => (h.angA || 0) + (h.angB || 0);
+/**
+ * Bent limbs: each end leans off the joint's line by its own angle (angA = socket or fork end, angB = ball or tongue end),
+ * about the screw, towards the frame's y. This frame sits on the mitre between the two ends, which is where the cut goes.
+ */
+function jtMitreFrame(h) {
+  const X = new THREE.Vector3(), Y = new THREE.Vector3(), Z = new THREE.Vector3();
+  jtFrame(h).extractBasis(X, Y, Z);
+  const d = (((h.angB || 0) - (h.angA || 0)) * Math.PI) / 360;
+  const z = Z.multiplyScalar(Math.cos(d)).addScaledVector(Y, Math.sin(d));
+  return new THREE.Matrix4().makeBasis(X, new THREE.Vector3().crossVectors(z, X), z).setPosition(h.C);
+}
+/** The way each end points, away from the joint: { a, b }. */
+function jtEnds(h) {
+  const Y = new THREE.Vector3(), Z = new THREE.Vector3(), r = Math.PI / 180;
+  jtFrame(h).extractBasis(new THREE.Vector3(), Y, Z);
+  const dir = (s, deg) => Z.clone().multiplyScalar(s * Math.cos((deg || 0) * r)).addScaledVector(Y, Math.sin((deg || 0) * r));
+  return { a: dir(-1, h.angA), b: dir(1, h.angB) };
+}
+const jtScrewDir = (h) => new THREE.Vector3().setFromMatrixColumn(jtFrame(h), 0);
+/** Turn the joint about its line so the screw points along X (as near as it can). */
+function jtSetScrew(h, X) {
+  const z = h.A.clone().normalize(), bx = jtBaseX(z), x = X.clone().multiplyScalar(h.flip ? -1 : 1);
+  x.addScaledVector(z, -x.dot(z));
+  if (x.lengthSq() < 1e-6) return;
+  h.turn = Math.round((Math.atan2(new THREE.Vector3().crossVectors(bx, x).dot(z), bx.dot(x)) * 180) / Math.PI * 100) / 100;
+}
+/** Tail lengths that stay inside the limb (unless typed in). */
+function jtTails(h) {
+  const D = joint.jointDims(h);
+  const fit = (depth) => Math.max(1.5, Math.min(D.tailMax, (depth ?? D.tailMax + D.tailStart + 1) - D.tailStart - 1));
+  if (!h.tailAset) h.tailA = Math.round(fit(h.depthA) * 2) / 2;
+  if (!h.tailBset) h.tailB = Math.round(fit(h.depthB) * 2) / 2;
+}
+/** The plain description joint.js works from. */
+function jtSpec(h) {
+  const { C, C0, A, A0, tp, tq, angA, angB, part, room, depthA, depthB, wx, wy, id, tailAset, tailBset, sized, ...rest } = h;
+  return { ...rest, pose: jtPose(h), M: Array.from(jtMitreFrame(h).elements) };
+}
+/** Measure the limb at C: nearest and furthest side across it, and how far it goes on each way along it. */
+function jtMeasure(h) {
+  const r = roomAround(h.C, new THREE.Vector3().setFromMatrixColumn(jtMitreFrame(h), 2), 32);
+  const exit = (d) => { const c = castFrom(h.C, d); return c && c.inside ? c.dist : null; };
+  const ends = jtEnds(h);
+  h.depthA = exit(ends.a);
+  h.depthB = exit(ends.b);
+  if (h.kind === 'hinge') { // half the limb's size along the bolt (wx) and across the way it bends (wy)
+    const X = new THREE.Vector3(), Y = new THREE.Vector3(), Z = new THREE.Vector3();
+    jtMitreFrame(h).extractBasis(X, Y, Z);
+    const both = (d) => { const a = exit(d), b = exit(d.clone().negate()); return a != null && b != null ? Math.min(a, b) : a ?? b; };
+    h.wx = both(X);
+    const pose = jtPose(h), inner = exit(Y.clone().multiplyScalar(pose < 0 ? -1 : 1)), outer = exit(Y.clone().multiplyScalar(pose < 0 ? 1 : -1));
+    const thick = [inner == null ? null : inner * Math.cos((pose * Math.PI) / 360), outer].filter((v) => v != null); // the inside corner is further off than the limb is thick
+    h.wy = thick.length ? Math.min(...thick) : null;
+  }
+  if (!r) { h.room = null; return; }
+  h.room = { min: r.min, max: Math.max(...r.pts.map((p) => p.distanceTo(h.C))) };
+}
+function jtCentre(C, A) {
+  const c = C.clone();
+  for (let it = 0; it < 10; it++) {
+    const r = roomAround(c, A, 24);
+    if (!r || !r.pts.length) break;
+    const m = r.pts.reduce((a, p) => a.add(p), new THREE.Vector3()).divideScalar(r.pts.length);
+    const shift = m.sub(c);
+    shift.addScaledVector(A, -shift.dot(A));
+    c.add(shift);
+    if (shift.length() < 0.02) break;
+  }
+  return c;
+}
+
+/** Where two limbs' centre lines ({ c, axis }) meet, or null when they run nearly the same way or miss each other. */
+function jtCorner(p, q) {
+  const d = p.axis.dot(q.axis), k = 1 - d * d;
+  if (k < 0.03) return null; // under about 10° apart
+  const w = q.c.clone().sub(p.c), wp = w.dot(p.axis), wq = w.dot(q.axis);
+  const x = p.c.clone().addScaledVector(p.axis, (wp - d * wq) / k), y = q.c.clone().addScaledVector(q.axis, (d * wp - wq) / k);
+  return x.distanceTo(y) < 0.2 * p.c.distanceTo(q.c) ? x.add(y).multiplyScalar(0.5) : null;
+}
+/** Bend the joint to the model's pose: click the limb on one side of it, then on the other. Each end then points along its limb. */
+function pickMatchAt(hit) {
+  const h = jtSel();
+  if (!h) { setJtPick(null); return; }
+  jtEnsure(h);
+  const n = hit.face.normal.clone().negate().normalize(), out = hit.point.clone().sub(h.C);
+  if (out.length() < 0.5 * (h.room?.min ?? 4)) { toast('That’s too close to the joint. Click further along the limb.', true, 4000); return; }
+  const axis = limbAxis(hit.point) || out.clone().normalize();
+  Jt.match.push({ c: jtCentre(hit.point.clone().addScaledVector(n, Math.min(1, (h.room?.min ?? 4) * 0.2)), axis), axis });
+  if (Jt.match.length < 2) { $('placeBanner').textContent = 'Now click the limb on the other side of the joint · Esc to cancel'; return; }
+  // the corner is where the two limbs' centre lines meet: put the joint there if that is close by
+  const [m1, m2] = Jt.match, cor = jtCorner(m1, m2);
+  const C = cor && cor.distanceTo(h.C) < 1.5 * (h.room?.min ?? 4) ? cor : h.C.clone();
+  let a = m1.c.clone().sub(C).normalize(), b = m2.c.clone().sub(C).normalize();
+  const off = 180 - (a.angleTo(b) * 180) / Math.PI, most = joint.maxPose(h);
+  if (off > most) {
+    setJtPick(null);
+    toast(`Those two spots are only ${Math.round(180 - off)}° apart seen from the joint, too sharp for ${h.kind === 'hinge' ? 'a hinge' : 'a ball joint'} (it goes down to ${180 - most}°).${h.kind !== 'hinge' && off <= joint.maxPose({ kind: 'hinge' }) ? ' A hinge or tube hinge fits this bend.' : ''} Click one spot on each side of the joint, or put the joint nearer the corner first.`, true, 9000);
+    return;
+  }
+  setJtPick(null);
+  if (a.dot(h.A) - b.dot(h.A) > 0) [a, b] = [b, a]; // the ball (or tongue) stays on the side it was on
+  const was = jtScrewDir(h), moved = C.distanceTo(h.C);
+  h.C.copy(C);
+  h.A = b.clone().sub(a).normalize(); h.A0 = h.A.clone(); h.tp = h.tq = 0;
+  h.angA = h.angB = 0;
+  if (off >= 2) { // the screw goes straight across the bend
+    const x = new THREE.Vector3().crossVectors(a, b).normalize();
+    jtSetScrew(h, x.dot(was) < 0 ? x.negate() : x);
+    const Y = new THREE.Vector3().setFromMatrixColumn(jtFrame(h), 1);
+    h.angA = h.angB = (Math.sign(Y.dot(b)) * Math.round(off * 5)) / 10;
+  } else jtSetScrew(h, was);
+  jtMeasure(h);
+  if (h.room) { // how far the cut goes out: the first click may have measured across the corner, so measure the limb itself
+    const X = new THREE.Vector3(), Y = new THREE.Vector3(), c = Math.cos((jtPose(h) * Math.PI) / 360);
+    jtMitreFrame(h).extractBasis(X, Y, new THREE.Vector3());
+    const far = Math.max(...roomAround(h.C, new THREE.Vector3().crossVectors(X, Y), 32).pts.map((p) => { const d = p.clone().sub(h.C); return Math.hypot(d.dot(X), d.dot(Y) * c); }));
+    h.reach = Math.round((far + 1.5) * 2) / 2;
+    if (h.sized === jtSizeKey(h)) jtAutoSize(h); // not sized by hand: fit it to the limb, not to the corner
+  }
+  jtTails(h); jtChanged();
+  toast(off < 2 ? 'Those limbs are in one line, so the joint stays straight.' : `Joint ${Jt.items.indexOf(h) + 1} now follows both limbs: they meet at ${Math.round(180 - off)}°, with the ${h.kind === 'hinge' ? 'bolt' : 'screw'} straight across the bend.${moved > 0.5 ? ` It moved ${f1(moved)} mm onto the corner.` : ''} Fine-tune each end below if you need to, then press Cut.`, false, 8000);
+}
+
+function pickJointAt(e) {
+  const rc = viewer.pickRay(e.clientX, e.clientY);
+  rc.firstHitOnly = true;
+  const hit = rc.intersectObject(S.mesh, false)[0];
+  if (!hit) { toast('Click on the limb itself.', false, 2500); return; }
+  if (Jt.picking === 'match') { pickMatchAt(hit); return; }
+  const n = hit.face.normal.clone().negate().normalize();
+  let A = limbAxis(hit.point);
+  if (!A) { A = new THREE.Vector3(0, 0, -1); toast('I couldn’t tell which way that limb points, so the joint points up and down. Click nearer the middle of a limb, or turn the model.', true, 7000); }
+  const start = hit.point.clone().addScaledVector(n, 1);
+  const C = jtCentre(start, A);
+  if (A.dot(C.clone().sub(bodyBox().getCenter(new THREE.Vector3()))) < 0) A.negate(); // the ball goes on the end further from the body
+  const partAttr = S.geometry.attributes.part;
+  const which = Jt.picking;
+  setJtPick(null);
+  let h = which === 'move' ? jtSel() : null;
+  if (!h) {
+    const kind = Jt.addKind;
+    h = { id: ++Jt.seq, ...joint.jointDefaults(kind), ...Jt.last[kind], turn: 0, flip: false, tailAset: false, tailBset: false };
+    Jt.items.push(h);
+    Jt.sel = h.id;
+  }
+  Object.assign(h, { C, C0: C.clone(), A, A0: A.clone(), tp: 0, tq: 0, angA: 0, angB: 0, part: partAttr ? partAttr.array[hit.face.a] : 0 });
+  jtMeasure(h);
+  if (!h.room) { toast('That spot isn’t inside a limb. Click the middle of an arm or a leg.', true, 6000); h.room = { min: 4, max: 6 }; }
+  jtAutoSize(h);
+  h.reach = Math.round((h.room.max + 1.5) * 2) / 2;
+  h.tailAset = h.tailBset = false;
+  jtTails(h);
+  jtChanged();
+  const D = joint.jointDims(h);
+  if (h.shape === 'tube') toast(`Tube hinge ${Jt.items.indexOf(h) + 1}: ${f1(h.knuckle)} mm across, ${D.printed ? D.screw : `${D.screw} bolt`}, nut and head on the outside. Blue = fork, orange = tongue. Turn it (Bolt turned) so the bolt runs across the way the limb should bend, then press Cut.`, false, 8000);
+  else if (h.kind === 'hinge') toast(`Hinge ${Jt.items.indexOf(h) + 1}: ${f1(h.knuckle)} mm knuckles, ${f1(h.width)} mm wide, ${D.screw} bolt. Blue = fork, orange = tongue. The hinge bends about the bolt: turn it (Bolt turned) so it runs across the way the limb should bend, then press Cut.`, false, 8000);
+  else toast(`Ball joint ${Jt.items.indexOf(h) + 1}: ${f1(h.ball)} mm ball, ${D.screw} screw. Blue = socket, orange = ball${h.merge === 'both' ? ', both part of their limbs' : ''}. Turn the screw so it runs across the way the limb bends, then press Cut.`, false, 7000);
+}
+
+function drawJoints() {
+  for (const ch of [...jtGroup.children]) { jtGroup.remove(ch); ch.geometry?.dispose(); ch.material?.dispose(); }
+  if (cutTab === 'joints' && S.geometry) setSeeThrough(true);
+  if (!S.geometry || !Jt.items.length) { viewer.requestRender(); return; }
+  if (!Jt.wasm) { jtLoad(); return; }
+  const cols = { socket: 0x4f7dff, cap: 0x3ecf6e, washer: 0x3ecf6e, ball: 0xff8a3d, fork: 0x4f7dff, tongue: 0xff8a3d, bolt: 0x9aa3ad, pin: 0xffd166 };
+  const seen = new Set();
+  for (const h of Jt.items) {
+    const spec = jtSpec(h), key = JSON.stringify(spec);
+    seen.add(key);
+    let pv = Jt.cache.get(key);
+    if (!pv) {
+      try { pv = joint.jointPreview(Jt.wasm, spec); } catch (err) { console.error(err); continue; }
+      Jt.cache.set(key, pv);
+    }
+    const on = h.id === Jt.sel;
+    for (const [k, soup] of pv.pieces) {
+      const metal = k === 'bolt';
+      const m = new THREE.Mesh(geo.previewGeometry(soup), new THREE.MeshStandardMaterial({ color: cols[k] ?? 0xcccccc, roughness: metal ? 0.35 : 0.55, metalness: metal ? 0.5 : 0.05, transparent: !on, opacity: on ? 1 : 0.6 }));
+      m.renderOrder = 20; jtGroup.add(m);
+    }
+    const cm = new THREE.Mesh(geo.previewGeometry(pv.cutter), new THREE.MeshBasicMaterial({ color: 0xff5fa2, transparent: true, opacity: on ? 0.16 : 0.08, depthWrite: false, side: THREE.DoubleSide }));
+    cm.renderOrder = 21; jtGroup.add(cm);
+  }
+  for (const k of [...Jt.cache.keys()]) if (!seen.has(k)) Jt.cache.delete(k);
+  viewer.requestRender();
+}
+
+function syncJtUI() {
+  const ul = $('jtList');
+  ul.innerHTML = '';
+  Jt.items.forEach((h, i) => {
+    const D = joint.jointDims(h);
+    const li = document.createElement('li');
+    li.className = 'krow' + (h.id === Jt.sel ? ' sel' : '');
+    li.innerHTML = `<span class="nm">Joint ${i + 1} <small>${h.shape === 'tube' ? `tube hinge ${f1(h.knuckle)} mm` : h.kind === 'hinge' ? `hinge ${f1(h.knuckle)} × ${f1(h.width)} mm` : `${f1(h.ball)} mm ball`} · ${D.screw} · ${{ both: 'merged', none: 'glue-in', A: `only ${h.kind === 'hinge' ? 'fork' : 'socket'} merged`, B: `only ${h.kind === 'hinge' ? 'tongue' : 'ball'} merged` }[h.merge || 'none']}${Math.abs(jtPose(h)) > 0.05 ? ` · bent ${Math.round(Math.abs(jtPose(h)))}°` : ''}</small></span>`;
+    const x = document.createElement('button'); x.className = 'x'; x.textContent = '×'; x.title = 'Delete this joint';
+    x.addEventListener('click', (e) => { e.stopPropagation(); jtDelete(h); });
+    li.appendChild(x);
+    li.addEventListener('click', () => { Jt.sel = h.id === Jt.sel ? null : h.id; jtChanged(); });
+    ul.appendChild(li);
+  });
+  const h = jtSel();
+  $('jtProps').hidden = !h;
+  $('jtBallHint').textContent = (h && jtKind(h) === 'ball' ? h.style : Jt.last.ball.style || 'slide') === 'slide'
+    ? 'Blue = the socket, orange = the ball, grey = the screw and nut (not printed), pink = what is cut out of the limbs. To put it together: slide the ball into the socket, push the screw through from the side, put the nut on the other end and tighten a little at a time until the joint holds a pose. If you set a piece to Separate, glue its round tail into its pocket first.'
+    : 'Blue = the socket, green = the second cup or washer, orange = the ball, pink = what is cut out of the limbs. To put it together: drop the nut in its hex pocket, set the ball in the cup, put the second cup or washer on, push the screw through and turn it a little. Glue the tail of any piece set to Separate into its pocket, then tighten the screw through the hole in the side until the joint holds a pose.';
+  const hinge = h?.kind === 'hinge';
+  const tube = h?.shape === 'tube', showKind = h ? jtKind(h) : Jt.addKind;
+  document.querySelectorAll('#tabJoints [data-k]').forEach((el) => { el.hidden = !el.dataset.k.split(' ').includes(showKind); });
+  if (h) {
+    const D = joint.jointDims(h);
+    const set = (id, v) => { if (document.activeElement !== $(id)) $(id).value = v; };
+    if (!hinge) $('jtStyle').value = h.style;
+    const [nA, nB] = hinge ? ['fork', 'tongue'] : ['socket', 'ball'];
+    for (const [v, t] of [['A', `Merge ${nA} into its limb`], ['B', `Merge ${nB} into its limb`]]) $('jtMerge').querySelector(`[value="${v}"]`).textContent = t;
+    $('jtMerge').value = h.merge || 'none';
+    $('jtMergeLabel').title = `Separate: every piece prints on its own and its tail is glued into a pocket in the limb. Merge: the ${nA} and/or the ${nB} comes out as part of its limb, with no pocket cut for its tail, so thin limbs keep more of their wall and there are fewer loose pieces to sort.${hinge ? '' : ' A merged socket also keeps the limb round its cup, so thin armour at the joint isn’t cut loose.'} ${hinge ? 'The bolt or pin stays loose.' : h.style === 'slide' ? 'Only the screw and nut stay loose.' : 'Only the second cup or the washer stays loose.'}`;
+    $('jtHead').value = h.head;
+    const auto = tube ? joint.tubeScrew(h.knuckle, h.mid, h.split, h.head) : hinge ? joint.hingeScrew(h.knuckle, h.head) : joint.autoScrew(h.ball, h.style);
+    const list = hinge ? Object.keys(joint.SCREWS) : ['M1', 'M2', 'M3', 'M4', 'M5'];
+    $('jtScrew').innerHTML = `<option value="auto">Auto (${auto})</option>` + list.map((k) => `<option value="${k}">${k}</option>`).join('');
+    $('jtScrew').value = list.includes(h.screw) ? h.screw : 'auto';
+    $('jtKnuckleLabel').firstElementChild.textContent = tube ? 'Tube across (mm)' : 'Knuckle across (mm)';
+    $('jtKnuckleLabel').title = tube ? 'How thick the round hinge is. About as thick as the limb looks neatest: the nut and bolt head then sit on the outside.' : 'How thick the round knuckles are, across the way the hinge bends. The leaves, tails and pockets follow it.';
+    $('jtScrewLabel').title = tube ? 'Auto picks the biggest screw that leaves a good wall either side of the slot. The nut and head sit outside, on small flats.' : hinge ? 'Auto picks the biggest screw whose nut and head fit inside the knuckle, from M1 up to M10.' : h.style === 'slide' ? 'Auto picks the biggest screw that leaves enough of the ball for the socket to grip.' : 'Auto picks the screw for the ball size: M1 under 7 mm, M2 to 10, M3 to 14, M4 to 18, M5 above.';
+    const printed = hinge && h.pin === 'printed';
+    $('jtHeadLabel').hidden = $('jtScrewLabel').hidden = $('jtNutRow').hidden = printed;
+    $('jtPinRows').hidden = !printed;
+    $('jtScrewKey').textContent = printed ? 'Pin' : 'Screw';
+    if (hinge) {
+      $('jtPin').value = h.pin || 'bolt'; set('jtMid', h.mid ?? 38);
+      set('jtPinD', h.pinD > 0 ? h.pinD : ''); $('jtPinD').placeholder = `auto (${tube ? joint.tubePin(h.knuckle, h.mid, h.split) : joint.autoPin(h.knuckle)})`; set('jtPinFit', h.pinFit ?? 0.1);
+      set('jtKnuckle', f1(h.knuckle)); set('jtWidth', f1(h.width)); set('jtBendF', h.bendF); set('jtBendB', h.bendB);
+      const Y = new THREE.Vector3();
+      jtMitreFrame(h).extractBasis(new THREE.Vector3(), Y, new THREE.Vector3());
+      const nm = jtAxisName(Y), comp = Y['xyz'['XYZ'.indexOf(nm)]];
+      $('jtBendFLabel').textContent = `Bend towards ${comp >= 0 ? '+' : '−'}${nm} (°)`;
+      $('jtBendBLabel').textContent = `Bend towards ${comp >= 0 ? '−' : '+'}${nm} (°)`;
+    } else { set('jtBall', f1(h.ball)); set('jtFlare', h.flare); set('jtBend', h.bend); }
+    $('jtTailALabel').textContent = hinge ? 'Fork tail (mm)' : 'Socket tail (mm)';
+    $('jtTailBLabel').textContent = hinge ? 'Tongue tail (mm)' : 'Ball tail (mm)';
+    $('jtTurnLabel').textContent = hinge ? 'Bolt turned (°)' : 'Screw turned (°)';
+    $('jtTurnRow').title = hinge ? 'Turn the bolt around the limb. The hinge bends about the bolt, so point it across the way the limb should bend (for a knee: left–right).' : 'Turn the screw around the limb. 0° points it left–right (or front–back for a limb that runs left–right). The ball turns freely about the screw, so point it across the way the limb bends most.';
+    $('jtGapLabel').firstElementChild.textContent = hinge ? 'Round the knuckles' : 'Ball in cup';
+    $('jtGapLabel').title = hinge ? 'Round each knuckle and between a knuckle and the other leaf, so the hinge swings freely.' : 'Between the ball and the cups. Small, because the screw pulls the cups onto the ball.';
+    $('jtSplitLabel').hidden = !hinge && h.style === 'slide';
+    $('jtSplitLabel').firstElementChild.textContent = hinge ? 'Between knuckles' : 'Between cups';
+    $('jtSplitLabel').title = hinge ? 'Between the middle knuckle and the outer ones, along the bolt, so tightening the bolt clamps them and holds a pose.' : 'Between the two cups (or the cup and the washer), so tightening the screw closes them on the ball';
+    $('jtSwap').textContent = hinge ? 'Swap fork and tongue' : 'Swap ball and socket';
+    $('jtSwap').title = hinge ? 'Put the fork on the other limb and the tongue on this one' : 'Put the ball on the other limb and the cups on this one';
+    set('jtTailA', f1(h.tailA)); set('jtTailB', f1(h.tailB));
+    $('jtFlip').value = h.flip ? '1' : '0';
+    jtEnsure(h);
+    for (const ax of ['x', 'y', 'z']) {
+      const id = 'jtP' + ax, r = $(id + 'R');
+      set(id, h.C[ax].toFixed(2));
+      r.min = (h.C0[ax] - JT_SPAN).toFixed(2); r.max = (h.C0[ax] + JT_SPAN).toFixed(2);
+      if (document.activeElement !== r) r.value = h.C[ax];
+    }
+    for (const [id, v] of [['jtTP', h.tp], ['jtTQ', h.tq], ['jtTurn', h.turn], ['jtAngA', h.angA], ['jtAngB', h.angB]]) {
+      set(id, +(+v).toFixed(1));
+      if (document.activeElement !== $(id + 'R')) $(id + 'R').value = v;
+    }
+    const tb = jtTiltBasis(h);
+    $('jtTPLabel').textContent = `Tilt towards ${jtAxisName(tb.u)} (°)`;
+    $('jtTQLabel').textContent = `Tilt towards ${jtAxisName(tb.v)} (°)`;
+    const cap = (t) => t[0].toUpperCase() + t.slice(1);
+    $('jtAngALabel').textContent = `${cap(nA)} end (°)`; $('jtAngBLabel').textContent = `${cap(nB)} end (°)`;
+    const pose = jtPose(h), bent = Math.round(Math.abs(pose));
+    $('jtPoseSum').textContent = bent ? `limbs meet at ${180 - bent}°` : 'straight';
+    $('jtPoseBack').disabled = !h.angA && !h.angB;
+    const can = hinge ? joint.hingeBend({ ...h, pose }) : { F: h.bend, B: h.bend };
+    if (!hinge) can[pose >= 0 ? 'F' : 'B'] = Math.max(0, Math.min(h.bend, joint.BALL_FOLD - bent));
+    const [more, back] = pose >= 0 ? [can.F, can.B] : [can.B, can.F];
+    const backBox = hinge ? $(pose >= 0 ? 'jtBendBLabel' : 'jtBendFLabel').textContent.replace(' (°)', '') : 'Bend';
+    $('jtPoseTxt').hidden = !bent;
+    $('jtPoseTxt').textContent = `From this pose it folds ${Math.round(more)}° further and opens ${Math.round(back)}°. ` + (back + 0.5 >= bent ? 'It can go fully straight.' : bent <= (hinge ? 115 : 80) ? `To let it go fully straight, set “${backBox}” to ${bent}.` : 'It can’t go fully straight.');
+    const off = h.C.distanceTo(h.C0), lean = Math.hypot(h.tp, h.tq);
+    $('jtPosSum').textContent = (off < 0.005 ? 'where you clicked' : `${off.toFixed(2)} mm from the click`) + (lean > 0.05 ? ` · tilted` : '');
+    set('jtGap', h.gap); set('jtSplit', h.split); set('jtFit', h.fit); set('jtReach', f1(h.reach));
+    const headTxt = { button: 'button head', cap: 'cap head', grub: hinge ? 'grub screw or threaded rod (no head)' : 'grub screw (no head)' }[h.head];
+    $('jtScrewTxt').textContent = D.printed ? `printed, ${f1(D.pd)} mm across, ${f1(D.len)} mm long, round head ${f1(2 * D.headR - 0.3)} mm across` : `${D.screw} ${headTxt}, ${f1(D.len)} mm long (${f1(D.grip)} to ${f1(D.lenMax)} mm works)`;
+    if (!D.printed) $('jtNutTxt').textContent = `${h.head === 'grub' ? '2 × ' : ''}${D.screw} hex nut (${D.S.nut.s} mm across the flats)`;
+    const lt = $('jtLimbTxt');
+    if (tube) {
+      const n = Math.min(h.wx ?? Infinity, h.wy ?? Infinity), deep = h.wx != null ? h.wx - D.xf : 0;
+      lt.textContent = `${h.wy != null ? f1(2 * h.wy) : '?'} mm thick, ${h.wx != null ? f1(2 * h.wx) : '?'} mm along the bolt; the tube is ${f1(D.W)} mm · side walls ${f1(D.o)} mm, middle ${f1(D.c)} mm`
+        + (D.r > n + 0.2 ? ' (thicker than the limb, so it shows)' : '')
+        + (deep > 3 ? ` · the nut and head sit ${f1(deep)} mm down a hole here: use a bigger tube to bring them to the outside` : '')
+        + (D.weak ? ` · thin side walls: use a bigger tube, a lower middle part % or a smaller ${D.printed ? 'pin' : 'screw'}` : '');
+      lt.className = D.weak || D.r > n + 0.2 || deep > 3 ? 'warn' : 'ok';
+      if (D.tooBig) { lt.textContent = `${D.printed ? `A ${f1(D.pd)} mm pin` : `An ${D.screw} screw`} is too big for this tube: use a bigger tube, a lower middle part % or a smaller ${D.printed ? 'pin' : 'screw'}`; lt.className = 'bad'; }
+    } else if (hinge) {
+      const thick = h.wy, wide = h.wx;
+      const pokes = thick != null && D.Rsw > thick + 0.2, longer = wide != null && D.W / 2 > wide + 0.2;
+      lt.textContent = `${thick != null ? f1(2 * thick) : '?'} mm thick, ${wide != null ? f1(2 * wide) : '?'} mm along the bolt; the hinge needs ${f1(2 * D.Rsw)} × ${f1(D.W)} mm`
+        + (pokes ? ' (its room pokes out the front and back)' : '') + (longer ? ' (wider than the limb)' : '');
+      lt.className = pokes || longer || D.weak ? 'warn' : 'ok';
+      lt.textContent += ` · walls ${f1(D.o)} mm, middle ${f1(D.c)} mm`;
+      if (D.printed) {
+        if (D.weak) lt.textContent += ' · thin wall behind the pin head: make it wider, lower the middle part % or use a smaller pin';
+        if (D.wallR) { lt.textContent = `A ${f1(D.pd)} mm pin’s head doesn’t fit in a ${f1(h.knuckle)} mm knuckle: use a smaller pin or bigger knuckles`; lt.className = 'bad'; }
+        else if (D.wallX) { lt.textContent = `The outer walls are too thin for the pin head: make the hinge wider, lower the middle part % or use a smaller pin`; lt.className = 'bad'; }
+      } else {
+        if (D.weak) lt.textContent += ' · thin wall behind the nut or head: make it wider, lower the middle part % or use a smaller screw';
+        if (D.wallR) { lt.textContent = `An ${D.screw} nut or head doesn’t fit in a ${f1(h.knuckle)} mm knuckle: pick a smaller screw or bigger knuckles`; lt.className = 'bad'; }
+        else if (D.wallX) { lt.textContent = `The outer walls are too thin for an ${D.screw} nut and head: make the hinge wider, lower the middle part % or pick a smaller screw`; lt.className = 'bad'; }
+      }
+    } else if (h.room) {
+      const wide = (D.slide ? D.Ro : D.Rs) > h.room.min + 0.2;
+      lt.textContent = `${f1(h.room.min * 2)} to ${f1(h.room.max * 2)} mm across; joint ${f1((D.slide ? D.Ro : D.Rs) * 2)} mm${wide ? ' (pokes out the sides)' : ''}`;
+      lt.className = wide ? 'warn' : D.weak ? 'warn' : 'ok';
+      if (D.weak) lt.textContent += ' · hole through the ball is big: less tilt or a smaller screw';
+      if (D.tooBig) { lt.textContent = `An ${D.screw} screw is too big for this ball: pick a smaller screw or a bigger ball`; lt.className = 'bad'; }
+    } else { lt.textContent = '–'; lt.className = ''; }
+  }
+  $('jtAdd').classList.toggle('active', Jt.picking === 'add' && Jt.addKind === 'ball');
+  $('jtAddHinge').classList.toggle('active', Jt.picking === 'add' && Jt.addKind === 'hinge');
+  $('jtAddTube').classList.toggle('active', Jt.picking === 'add' && Jt.addKind === 'tube');
+  $('jtMove').classList.toggle('active', Jt.picking === 'move');
+  $('jtMatch').classList.toggle('active', Jt.picking === 'match');
+  $('jtCut').disabled = !S.geometry || !Jt.items.length || Jt.items.some((x) => joint.jointDims(x).tooBig);
+  $('jtCut').textContent = Jt.items.length > 1 ? `Cut the ${Jt.items.length} joints` : 'Cut the joint';
+}
+const jtChanged = () => { syncJtUI(); drawJoints(); jtGizSync(); };
+function jtReset() { Jt.items = []; Jt.sel = null; if (Jt.picking) setJtPick(null); jtChanged(); }
+function jtTransform(M) {
+  for (const h of Jt.items) {
+    const X = jtScrewDir(h).transformDirection(M);
+    h.C.applyMatrix4(M); h.C0?.applyMatrix4(M); h.A.transformDirection(M); h.A0?.transformDirection(M);
+    jtSetScrew(h, X); // the screw (and with it the way the joint bends) turns with the model
+    if (h.A0) jtReadTilt(h);
+  }
+  jtChanged();
+}
+function jtDelete(h) { Jt.items = Jt.items.filter((x) => x !== h); if (Jt.sel === h.id) Jt.sel = null; jtChanged(); }
+function setJtPick(which) {
+  Jt.picking = which;
+  Jt.match = [];
+  const banner = $('placeBanner');
+  if (which) {
+    if (banner.dataset.oldJ === undefined) banner.dataset.oldJ = banner.textContent;
+    banner.textContent = which === 'match' ? 'Click the limb on one side of the joint, a bit away from it · Esc to cancel' : which === 'add' ? 'Click the limb where it should bend · Esc to cancel' : 'Click the limb to move the joint there · Esc to cancel';
+  } else if (banner.dataset.oldJ !== undefined) { banner.textContent = banner.dataset.oldJ; delete banner.dataset.oldJ; }
+  banner.hidden = !which;
+  viewer.el.main.style.cursor = which ? 'crosshair' : '';
+  syncJtUI();
+  jtGizSync();
+}
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && Jt.picking) setJtPick(null); });
+for (const [id, kind] of [['jtAdd', 'ball'], ['jtAddHinge', 'hinge'], ['jtAddTube', 'tube']]) $(id).addEventListener('click', () => {
+  if (!S.geometry) return;
+  jtLoad();
+  const again = Jt.picking === 'add' && Jt.addKind === kind;
+  Jt.addKind = kind;
+  setJtPick(again ? null : 'add');
+});
+$('jtMove').addEventListener('click', () => { if (jtSel()) setJtPick(Jt.picking === 'move' ? null : 'move'); });
+$('jtMatch').addEventListener('click', () => { if (jtSel()) setJtPick(Jt.picking === 'match' ? null : 'match'); });
+$('jtPoseBack').addEventListener('click', () => {
+  const h = jtSel(); if (!h) return;
+  h.angA = h.angB = 0; jtMeasure(h); jtTails(h); jtChanged();
+});
+$('jtDel').addEventListener('click', () => { const h = jtSel(); if (h) jtDelete(h); });
+$('jtSwap').addEventListener('click', () => {
+  const h = jtSel(); if (!h) return;
+  jtEnsure(h);
+  const X = jtScrewDir(h);
+  h.A.negate(); h.A0.negate(); jtReadTilt(h);
+  jtSetScrew(h, X); // the screw stays where it was
+  [h.angA, h.angB] = [-h.angB, -h.angA]; // and so does each limb's angle
+  [h.depthA, h.depthB] = [h.depthB, h.depthA];
+  if (h.kind === 'hinge') [h.bendF, h.bendB] = [h.bendB, h.bendF]; // turning it round flips which way is which
+  jtTails(h); jtChanged();
+});
+/** Change the selected joint, and keep the setting for the next one. */
+const JT_KEEP = ['style', 'head', 'screw', 'flare', 'bend', 'bendF', 'bendB', 'gap', 'split', 'fit', 'pin', 'mid', 'pinD', 'pinFit', 'merge'];
+function jtSet(props) {
+  const h = jtSel();
+  if (!h) return;
+  Object.assign(h, props);
+  for (const k of Object.keys(props)) if (JT_KEEP.includes(k)) Jt.last[jtKind(h)][k] = props[k];
+  jtTails(h);
+  jtChanged();
+}
+const jtNum = (id, prop, lo, hi, extra = {}) => $(id).addEventListener('input', (e) => {
+  const v = parseFloat(e.target.value);
+  if (Number.isFinite(v)) jtSet({ [prop]: Math.min(Math.max(v, lo), hi), ...extra });
+});
+jtNum('jtBall', 'ball', 3, 60); jtNum('jtFlare', 'flare', 0, 35); jtNum('jtBend', 'bend', 0, 80);
+jtNum('jtKnuckle', 'knuckle', 4, 80); jtNum('jtWidth', 'width', 3, 200); jtNum('jtBendF', 'bendF', 0, 115); jtNum('jtBendB', 'bendB', 0, 115);
+jtNum('jtTailA', 'tailA', 1, 200, { tailAset: true }); jtNum('jtTailB', 'tailB', 1, 200, { tailBset: true });
+jtNum('jtMid', 'mid', 15, 80); jtNum('jtPinFit', 'pinFit', 0, 1);
+$('jtPin').addEventListener('change', (e) => jtSet({ pin: e.target.value }));
+$('jtPinD').addEventListener('input', (e) => { const v = parseFloat(e.target.value); jtSet({ pinD: Number.isFinite(v) ? Math.min(Math.max(v, 1), 30) : 0 }); });
+jtNum('jtGap', 'gap', 0, 1); jtNum('jtSplit', 'split', 0.05, 1); jtNum('jtFit', 'fit', 0, 1); jtNum('jtReach', 'reach', 1, 500);
+/** A change that needs another size: fit the joint to its limb again, unless it was sized by hand. */
+const jtSetFit = (props) => {
+  const h = jtSel(); if (!h) return;
+  const auto = h.room && h.sized === jtSizeKey(h);
+  Object.assign(h, props);
+  if (auto) jtAutoSize(h);
+  jtSet(props);
+};
+$('jtStyle').addEventListener('change', (e) => jtSetFit({ style: e.target.value }));
+$('jtMerge').addEventListener('change', (e) => jtSetFit({ merge: e.target.value }));
+$('jtHead').addEventListener('change', (e) => jtSet({ head: e.target.value }));
+$('jtScrew').addEventListener('change', (e) => jtSet({ screw: e.target.value }));
+$('jtFlip').addEventListener('change', (e) => {
+  const h = jtSel(), flip = e.target.value === '1';
+  if (!h || h.flip === flip) return;
+  // turning the screw end for end turns the frame's y round: keep each limb's angle and bend on the side it was
+  jtSet({ flip, angA: -(h.angA || 0), angB: -(h.angB || 0), ...(h.kind === 'hinge' ? { bendF: h.bendB, bendB: h.bendF } : {}) });
+});
+$('jtUndo').addEventListener('click', () => undo());
+// Fine-tune position: type a number, drag the slider (±JT_SPAN mm around the clicked spot), or − / + by the chosen step
+const JT_SPAN = 10;
+let jtStep = 0.1, jtStepDeg = 0.5;
+function jtMoveTo(ax, v) {
+  const h = jtSel();
+  if (!h || !Number.isFinite(v)) return;
+  jtEnsure(h);
+  if (ax === 'turn') {
+    h.turn = Math.round((((v + 180) % 360 + 360) % 360 - 180) * 100) / 100; // keep it in −180…180
+    if (h.kind === 'hinge') jtMeasure(h); // the hinge measures the limb along and across its bolt
+    jtChanged(); // (a ball joint's measurements don't change when it turns about the limb)
+    return;
+  }
+  if (ax === 'angA' || ax === 'angB') { // one end on its own; the two together stay within what the joint can fold
+    const other = ax === 'angA' ? h.angB : h.angA, most = joint.maxPose(h);
+    h[ax] = Math.round(Math.max(-90, -most - other, Math.min(90, most - other, v)) * 100) / 100;
+  } else if (ax === 'tp' || ax === 'tq') {
+    const X = jtScrewDir(h);
+    h[ax] = Math.round(Math.min(80, Math.max(-80, v)) * 100) / 100; jtApplyTilt(h);
+    if (jtPose(h)) jtSetScrew(h, X); // a bent joint keeps bending the same way
+  }
+  else h.C[ax] = Math.round(v * 100) / 100;
+  jtMeasure(h); // the limb is re-measured for the tails and the read-out; the ball size stays as it is
+  jtTails(h);
+  jtChanged();
+}
+for (const ax of ['TP', 'TQ', 'Turn', 'AngA', 'AngB']) {
+  const key = ax.startsWith('T') && ax.length === 2 ? ax.toLowerCase() : ax[0].toLowerCase() + ax.slice(1);
+  $('jt' + ax).addEventListener('input', (e) => jtMoveTo(key, parseFloat(e.target.value)));
+  $('jt' + ax).addEventListener('change', () => syncJtUI());
+  $('jt' + ax + 'R').addEventListener('input', (e) => jtMoveTo(key, parseFloat(e.target.value)));
+}
+for (const ax of ['x', 'y', 'z']) {
+  $('jtP' + ax).addEventListener('input', (e) => jtMoveTo(ax, parseFloat(e.target.value)));
+  $('jtP' + ax).addEventListener('change', () => syncJtUI());
+  $('jtP' + ax + 'R').addEventListener('input', (e) => jtMoveTo(ax, parseFloat(e.target.value)));
+}
+document.querySelectorAll('[data-jn]').forEach((b) => {
+  let t = 0;
+  const go = () => {
+    const h = jtSel(), k = b.dataset.jn;
+    if (!h) return;
+    jtEnsure(h);
+    const deg = !['x', 'y', 'z'].includes(k);
+    jtMoveTo(k, (deg ? h[k] : h.C[k]) + +b.dataset.d * (deg ? jtStepDeg : jtStep));
+  };
+  const stop = () => { clearTimeout(t); clearInterval(t); t = 0; };
+  b.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    go(); stop();
+    t = setTimeout(() => { t = setInterval(go, 90); }, 380);
+  });
+  for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, stop);
+  b.addEventListener('click', (e) => { if (e.detail === 0) go(); }); // keyboard
+});
+document.querySelectorAll('.jtStep button').forEach((b) => b.addEventListener('click', () => {
+  jtStep = +b.dataset.js; jtStepDeg = +b.dataset.jd;
+  document.querySelectorAll('.jtStep button').forEach((x) => x.classList.toggle('on', x === b));
+}));
+$('jtPosBack').addEventListener('click', () => {
+  const h = jtSel();
+  if (!h?.C0) return;
+  h.C.copy(h.C0); jtMeasure(h); jtTails(h); jtChanged();
+});
+$('jtTiltBack').addEventListener('click', () => {
+  const h = jtSel();
+  if (!h) return;
+  jtEnsure(h);
+  h.tp = 0; h.tq = 0; jtApplyTilt(h); jtMeasure(h); jtTails(h); jtChanged();
+});
+
+/** Put the handles on the selected joint (or hide them). */
+function jtGizSync() {
+  const h = jtSel(), tc = jtGiz.tc;
+  const on = !!h && cutTab === 'joints' && jtGiz.mode !== 'off' && !Jt.picking && !!S.geometry;
+  if (!on) { if (tc.object) tc.detach(); jtGiz.helper.visible = false; viewer.requestRender(); return; }
+  tc.setMode(jtGiz.mode);
+  tc.setSpace(jtGiz.mode === 'rotate' ? 'local' : 'world');
+  if (!jtGiz.dragging) {
+    const M = jtFrame(h);
+    M.decompose(jtGiz.obj.position, jtGiz.obj.quaternion, new THREE.Vector3());
+    jtGiz.obj.updateMatrixWorld(true);
+  }
+  if (tc.object !== jtGiz.obj) tc.attach(jtGiz.obj);
+  jtGiz.helper.visible = true;
+  viewer.requestRender();
+}
+document.querySelectorAll('.jtGiz button').forEach((b) => b.addEventListener('click', () => {
+  jtGiz.mode = b.dataset.g;
+  document.querySelectorAll('.jtGiz button').forEach((x) => x.classList.toggle('on', x === b));
+  jtGizSync();
+}));
+
+/** ' · socket merged into its limb' and the like, for the cut summary. */
+function jtMergedTxt(J) {
+  const [a, b] = J.kind === 'hinge' ? ['fork', 'tongue'] : ['socket', 'ball'];
+  const m = J.merge || 'none';
+  return m === 'none' ? '' : ` · ${m === 'both' ? `${a} and ${b}` : m === 'A' ? a : b} merged into ${m === 'both' ? 'the limbs' : 'its limb'}`;
+}
+async function cutJointsNow() {
+  if (!S.geometry || !Jt.items.length) return;
+  if (bodyDims().length() < 15) { toast('This model is only a few millimetres across. Set its real size first (Size boxes at the top): the screws are real millimetres.', true, 8000); return; }
+  const parts = geo.partSoups(S.geometry);
+  let names = visNames();
+  if (!S.partNames && parts.length === 1) names = [(S.name || 'model').replace(/\.[^.]+$/, '')];
+  busy('Cutting the joints…');
+  await paint();
+  try {
+    const snap = snapshot();
+    const specs = Jt.items.map(jtSpec);
+    const res = await joint.cutJoints(parts, names, specs, async (m) => { busy(m); await paint(); });
+    const taken = new Set([...res.names, ...S.hidden.map((h) => h.name)]);
+    let n0 = 1;
+    while ([...taken].some((nm) => nm.startsWith(`joint${n0}_`))) n0++; // merged joints leave only some of their pieces
+    const pieceNames = res.pieces.map((p) => `joint${n0 + p.joint}_${p.kind}`);
+    pushUndo(snap);
+    busy('Building the model…');
+    await paint();
+    rebuildFromParts([...res.parts, ...res.pieces.map((p) => p.soup)], [...res.names, ...pieceNames]);
+    const shop = specs.map((J, j) => { const D = joint.jointDims(J); if (D.printed) return `Joint ${n0 + j} (${J.shape === 'tube' ? 'tube hinge' : 'hinge'}): printed ${f1(D.pd)} mm pin (joint${n0 + j}_pin), glue its tip into the far wall${jtMergedTxt(J)}`; return `Joint ${n0 + j}${J.shape === 'tube' ? ' (tube hinge)' : J.kind === 'hinge' ? ' (hinge)' : ''}: ${D.screw} ${J.head === 'grub' ? 'grub screw' : J.head + ' head'} ${f1(D.len)} mm + ${J.head === 'grub' ? '2 nuts' : 'nut'}${jtMergedTxt(J)}`; });
+    Jt.items = []; Jt.sel = null;
+    jtChanged();
+    toast(`Cut ${specs.length === 1 ? 'the joint' : specs.length + ' joints'}. ${res.pieces.length ? 'The pieces are parts of their own now (top right).' : 'Each joint is part of its limbs, so there are no loose pieces to print.'}\n${shop.join('\n')}${res.notes.length ? '\n⚠ ' + res.notes.join('\n⚠ ') : ''}`, res.notes.length > 0, 14000);
+  } catch (e) {
+    console.error(e);
+    toast('Cutting the joints failed: ' + (e.message || e), true, 10000);
+  } finally { busy(false); }
+}
+$('jtCut').addEventListener('click', cutJointsNow);
 
 const wrap = $('mainWrap');
 let down = null, drag = null, mdrag = null;
@@ -3375,6 +4524,7 @@ window.addEventListener('pointerup', (e) => {
   if (mdrag) { viewer.controls.enabled = true; mdrag = null; down = null; return; }
   if (Wp.picking) { if (wasClick && wrap.contains(e.target)) pickWeaponAt(e); down = null; return; }
   if (Hw.picking) { if (wasClick && wrap.contains(e.target)) pickHwAt(e); down = null; return; }
+  if (Jt.picking) { if (wasClick && wrap.contains(e.target)) pickJointAt(e); down = null; return; }
   if (measure.on) {
     if (wasClick && wrap.contains(e.target)) {
       const p = measure.pick(e, $('mMid').checked);
