@@ -1,11 +1,12 @@
 @echo off
-rem Double-click to start Easy3D Key. It opens in your browser.
+rem Double-click to start Easy3D Key on this computer only. It opens in your browser.
+rem (start-network.bat uses this file too, to start it for your whole home network.)
 cd /d "%~dp0"
 
 where node >nul 2>nul
 if errorlevel 1 (
   echo Node.js is not installed yet.
-  echo Opening the download page. Install the LTS version, then double-click start.bat again.
+  echo Opening the download page. Install the LTS version, then start this again.
   start "" https://nodejs.org
   pause
   exit /b 1
@@ -22,7 +23,7 @@ if not exist "node_modules\three" (
   )
 )
 
-node server.js --open
+node server.js --open %*
 echo.
-echo Easy3D Key has stopped.
+echo You can close this window now.
 pause

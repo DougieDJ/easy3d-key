@@ -1,16 +1,21 @@
 // Easy3D Key – tiny local server (no dependencies).
 // Serves the app and (optionally) converts files the browser can't read, via Blender.
+process.noDeprecation = true; // library notices mean nothing to the person reading this window
 const http = require('http');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn, execFileSync } = require('child_process');
+const net = require('./server-network.js');
+const { runJob } = require('./server-jobs.js');
 
 const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
 const MODULES = path.join(ROOT, 'node_modules');
 const VENDOR = new Set(['three', 'three-mesh-bvh', 'three-bvh-csg', 'occt-import-js', 'manifold-3d']);
 const START_PORT = Number(process.env.PORT) || 3333;
+const OPEN = process.argv.includes('--open');
+const NETWORK = process.argv.includes('--network'); // let other devices on the home network in
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
@@ -47,7 +52,7 @@ const BLENDER = findBlender();
 
 function safeJoin(base, rel) {
   const p = path.normalize(path.join(base, rel));
-  return p.startsWith(base) ? p : null;
+  return p.startsWith(base + path.sep) ? p : null;
 }
 
 function serveFile(res, file) {
@@ -74,8 +79,9 @@ function convertWithBlender(req, res, url) {
   const cleanup = () => fs.rm(dir, { recursive: true, force: true }, () => {});
   const out = fs.createWriteStream(input);
   req.pipe(out);
+  req.on('close', () => { if (!req.complete) { out.destroy(); cleanup(); } }); // the other side went away halfway
   out.on('finish', () => {
-    const args = ['-b', '--factory-startup', '-noaudio'];
+    const args = ['-b', '--factory-startup', '--disable-autoexec', '-noaudio'];
     if (ext === 'blend') args.push(input);
     args.push('--python', path.join(ROOT, 'converters', 'to_glb.py'), '--', input, output);
     const proc = spawn(BLENDER, args);
@@ -106,15 +112,33 @@ function convertWithBlender(req, res, url) {
   out.on('error', () => { res.writeHead(500); res.end(); cleanup(); });
 }
 
+function refuse(res, code, msg) { res.writeHead(code, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(msg); }
+
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://localhost');
-  const pathname = decodeURIComponent(url.pathname);
+  // The home network only: never the internet, and never a website that tries to talk to this app through your browser.
+  if (!net.isPrivate(req.socket.remoteAddress)) return req.socket.destroy();
+  if (!net.isOurName(req.headers.host) || (req.method !== 'GET' && !net.sameSite(req))) return refuse(res, 403, 'Not allowed.');
+  let url, pathname;
+  try { url = new URL(req.url, 'http://localhost'); pathname = decodeURIComponent(url.pathname); }
+  catch { return refuse(res, 400, 'Bad address.'); }
+  const here = net.isLoopback(req.socket.remoteAddress);
 
   if (pathname === '/api/info') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    return res.end(JSON.stringify({ blender: !!BLENDER }));
+    return res.end(JSON.stringify({ blender: !!BLENDER, network: NETWORK, ...(here ? { dir: ROOT, addresses: NETWORK ? net.addresses(port) : [] } : {}) }));
   }
   if (pathname === '/api/convert' && req.method === 'POST') return convertWithBlender(req, res, url);
+  if (pathname.startsWith('/api/job/') && req.method === 'POST') return runJob(req, res, pathname.slice('/api/job/'.length));
+  if (pathname === '/api/hand-over' && req.method === 'POST') { // the network version takes this one's place (see start)
+    if (!here || NETWORK) return refuse(res, 403, 'Not allowed.');
+    res.writeHead(200, { Connection: 'close' });
+    res.end();
+    console.log('  The network version was started and takes over. Open pages keep working. You can close this window.\n');
+    server.close(() => process.exit(0)); // work that is still running is finished first
+    server.closeIdleConnections?.();
+    return;
+  }
+  if (pathname.startsWith('/api/')) return refuse(res, 404, 'Not found');
 
   if (pathname.startsWith('/vendor/')) {
     const rel = pathname.slice('/vendor/'.length);
@@ -128,32 +152,90 @@ const server = http.createServer((req, res) => {
   if (!file) { res.writeHead(403); return res.end(); }
   serveFile(res, file);
 });
+server.requestTimeout = 0; // a big model over slow Wi-Fi may take its time
 
-function listen(port, tries = 0) {
-  server.once('error', (e) => {
-    if (e.code === 'EADDRINUSE' && tries < 20) listen(port + 1, tries + 1);
-    else { console.error(e); process.exit(1); }
+function openBrowser(url) {
+  // On Windows "start" is a cmd.exe built-in, not a program, so it has to go through cmd.
+  const [cmd, args] = process.platform === 'darwin' ? ['open', [url]]
+    : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]]
+    : ['xdg-open', [url]];
+  try {
+    const p = spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true });
+    p.on('error', () => console.log(`  Could not open a browser. Open ${url} yourself.`));
+    p.unref();
+  } catch {}
+}
+
+/** Is this same app (from this folder) already answering on a port? Gives its info, or null. */
+function whoIsOn(port) {
+  return new Promise((resolve) => {
+    const req = http.get({ host: '127.0.0.1', port, path: '/api/info', timeout: 1500 }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => { body += d; if (body.length > 5000) req.destroy(); });
+      res.on('end', () => {
+        try {
+          const o = JSON.parse(body);
+          // copies started before "dir" was added only say whether Blender is there
+          resolve(typeof o.blender === 'boolean' && (o.dir === undefined || o.dir === ROOT) ? o : null);
+        } catch { resolve(null); }
+      });
+      res.on('close', () => resolve(null));
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve(null));
   });
-  // Bind to loopback only: the app is private to this computer.
-  server.listen(port, '127.0.0.1', () => {
-    const url = `http://localhost:${port}`;
-    console.log(`\n  Easy3D Key is running at ${url}`);
-    console.log(`  Blender fallback converter: ${BLENDER ? 'available' : 'not found (.blend / USD fallback disabled)'}`);
-    console.log('  Press Ctrl+C to quit.\n');
-    if (process.argv.includes('--open')) {
-      // On Windows "start" is a cmd.exe built-in, not a program, so it has to go through cmd.
-      const [cmd, args] = process.platform === 'darwin' ? ['open', [url]]
-        : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]]
-        : ['xdg-open', [url]];
-      try {
-        const p = spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true });
-        p.on('error', () => console.log(`  Could not open a browser. Open ${url} yourself.`));
-        p.unref();
-      } catch {}
+}
+
+let port = START_PORT;
+const LAST_PORT = START_PORT + 20;
+const HOST = NETWORK ? '0.0.0.0' : '127.0.0.1'; // without --network the app is private to this computer
+
+/** Take the next port that nothing else is using. */
+async function listen() {
+  // some systems let two programs share a port when one of them listens to the whole network, so look first
+  while (NETWORK && port < LAST_PORT && await net.isTaken(port)) port++;
+  server.listen(port, HOST);
+}
+server.on('error', (e) => {
+  if (e.code === 'EADDRINUSE' && port < LAST_PORT) { port++; listen(); } // another program has it
+  else { console.error(e); process.exit(1); }
+});
+server.on('listening', () => {
+  const url = `http://localhost:${port}`;
+  console.log(`\n  Easy3D Key is running at ${url}`);
+  if (NETWORK) net.printAddresses(port);
+  console.log(`  Blender fallback converter: ${BLENDER ? 'available' : 'not found (.blend / USD fallback disabled)'}`);
+  console.log('  Press Ctrl+C to quit.\n');
+  if (OPEN) openBrowser(url);
+});
+
+async function start() {
+  if (OPEN) { // started by the user: one copy is enough, so use the one that is already running
+    const ports = Array.from({ length: LAST_PORT - START_PORT + 1 }, (_, i) => START_PORT + i);
+    const found = await Promise.all(ports.map(whoIsOn));
+    const at = found.findIndex(Boolean), shared = found.findIndex((o) => o?.network);
+    const use = NETWORK ? shared : at;
+    if (use >= 0) {
+      const url = `http://localhost:${ports[use]}`;
+      console.log(`\n  Easy3D Key is already running at ${url}, so that one was opened.`);
+      if (found[use].network) {
+        net.printAddresses(ports[use]);
+        if (!NETWORK) console.log('  To keep it to this computer only: press Ctrl+C in its window, then start it here again.');
+      }
+      console.log('  No second copy was started. You can close this window.\n');
+      openBrowser(url);
+      return;
     }
-  });
+    if (at >= 0) { // it runs for this computer only: take its place, on the same port, so pages that are open carry on
+      port = ports[at];
+      if (await net.handOver(port)) console.log('\n  Easy3D Key was running for this computer only. It is now open to your network too.');
+      else console.log(`\n  An older copy is still running at http://localhost:${port}. You can close its window once you have saved your work there.`);
+    }
+  }
+  listen();
 }
 // Never let one bad request take the whole app down.
 process.on('uncaughtException', (e) => console.error('Unexpected error (server keeps running):', e));
 process.on('unhandledRejection', (e) => console.error('Unexpected error (server keeps running):', e));
-listen(START_PORT);
+start();

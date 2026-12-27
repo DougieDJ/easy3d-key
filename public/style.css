@@ -274,16 +274,16 @@ body.resizing * { cursor: inherit !important; }
 label.rng { display: block; font-size: 12px; color: var(--muted); }
 label.rng .rngv { display: flex; align-items: center; gap: 8px; margin-top: 3px; }
 label.rng .rngv b { min-width: 58px; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
-#pList { list-style: none; margin: 8px 0 8px; padding: 0; max-height: 260px; overflow: auto; }
-#pList li { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 4px; cursor: pointer; background: var(--panel2); font-size: 12px; }
-#pList li.sel { border-color: #ff9f1c; background: #3a2c16; }
-#pList li .nm { flex: 1; min-width: 0; }
-#pList li .nm small { display: block; color: var(--muted); font-size: 11px; }
-#pList li .pc { font-variant-numeric: tabular-nums; color: var(--muted); }
-#pList li .pc.bad { color: #ff6b5e; }
-#pList li .pc.warn { color: var(--warn); }
-#pList li .pc.ok { color: var(--ok); }
-#pList li.more { cursor: default; color: var(--muted); justify-content: center; }
+.picks { list-style: none; margin: 8px 0 8px; padding: 0; max-height: 260px; overflow: auto; }
+.picks li { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 4px; cursor: pointer; background: var(--panel2); font-size: 12px; }
+.picks li.sel { border-color: #ff9f1c; background: #3a2c16; }
+.picks li .nm { flex: 1; min-width: 0; }
+.picks li .nm small { display: block; color: var(--muted); font-size: 11px; }
+.picks li .pc { font-variant-numeric: tabular-nums; color: var(--muted); }
+.picks li .pc.bad { color: #ff6b5e; }
+.picks li .pc.warn { color: var(--warn); }
+.picks li .pc.ok { color: var(--ok); }
+.picks li.more { cursor: default; color: var(--muted); justify-content: center; }
 
 /* Pick pieces: choose which of the file's own objects go into each exported piece */
 #pPick .small { margin: 0 0 8px; line-height: 1.4; }

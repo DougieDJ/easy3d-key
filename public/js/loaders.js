@@ -9,6 +9,8 @@ import { AMFLoader } from 'three/addons/loaders/AMFLoader.js';
 import { USDLoader } from 'three/addons/loaders/USDLoader.js';
 import { ColladaLoader } from 'three/addons/loaders/ColladaLoader.js';
 import { parseVrml, vrmlText } from './vrml.js';
+import { cadSoup } from './cad.js';
+import { REMOTE, readCad } from './heavy.js';
 
 export const ACCEPTED = ['stl', '3mf', 'amf', 'ply', 'step', 'stp', 'iges', 'igs', 'dxf', 'dwg', 'fbx', 'obj',
   'blend', 'usd', 'usdc', 'usda', 'usdz', 'gltf', 'glb', 'wrl', 'wrz', 'dae', 'abc'];
@@ -98,22 +100,10 @@ function loadOcct() {
 }
 
 async function loadCad(buffer, ext) {
+  if (REMOTE) return readCad(new Uint8Array(buffer), ext);
   const occt = await loadOcct();
   const bytes = new Uint8Array(buffer);
-  const params = { linearUnit: 'millimeter', linearDeflectionType: 'bounding_box_ratio', linearDeflection: 0.0005, angularDeflection: 0.3 };
-  const res = (ext === 'iges' || ext === 'igs') ? occt.ReadIgesFile(bytes, params) : occt.ReadStepFile(bytes, params);
-  if (!res || !res.success) throw new Error('The STEP/IGES file could not be read (it may be empty or use unsupported geometry).');
-  const chunks = []; let total = 0;
-  for (const m of res.meshes) {
-    const pos = m.attributes.position.array;
-    const idx = m.index.array;
-    const out = new Float32Array(idx.length * 3);
-    for (let i = 0; i < idx.length; i++) {
-      out[i * 3] = pos[idx[i] * 3]; out[i * 3 + 1] = pos[idx[i] * 3 + 1]; out[i * 3 + 2] = pos[idx[i] * 3 + 2];
-    }
-    chunks.push(out); total += out.length;
-  }
-  return concat(chunks, total);
+  return cadSoup(occt, bytes, ext);
 }
 
 // ---------------------------------------------------------------- PLY (ascii + binary, any polygon size)
@@ -267,6 +257,7 @@ async function viaBlender(file, ext) {
   try {
     res = await fetch('/api/convert?ext=' + encodeURIComponent(ext), { method: 'POST', body: file });
   } catch {
+    if (REMOTE) throw new Error('Can’t reach the computer that runs Easy3D Key. Check that it is on, awake and still has its window open, then try again.');
     throw new Error('Can’t reach the Easy3D Key server. Is its Terminal window (start.command) still open?\nIf you closed it, double-click start.command again, then reload this page (the window must stay open while you work).');
   }
   if (!res.ok) {

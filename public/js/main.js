@@ -3,11 +3,13 @@ import { createViewer } from './viewer.js';
 import { loadAny, ACCEPTED } from './loaders.js';
 import { Logos, FONTS } from './logos.js';
 import * as geo from './geo.js';
+import * as heavy from './heavy.js';
 import { makeZip } from './zip.js';
-import * as repair from './repair.js';
 import { createMeasure } from './measure.js';
 import * as thin from './thin.js';
 import * as joint from './joint.js';
+import * as lego from './lego.js';
+import * as hollow from './hollow.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 
 const $ = (id) => document.getElementById(id);
@@ -34,6 +36,11 @@ viewer.world.add(Pk.group);
 const Th = { minT: 0.4, shells: null, group: new THREE.Group(), working: false, note: '' };
 viewer.world.add(Th.group);
 Th.group.visible = false;
+
+// Hollow: which pieces are ticked, and what was hollowed so far: part name -> { wall (mm), spaces (triangle counts of its hollow spaces) }
+const Ho = { wall: 1, sel: new Set(), made: new Map(), group: new THREE.Group(), working: false, note: '' };
+viewer.world.add(Ho.group);
+Ho.group.visible = false;
 
 const logos = new Logos({
   world: viewer.world,
@@ -109,7 +116,8 @@ function updateSideDim(s = totalBox().getSize(new THREE.Vector3())) {
 
 function updateInfo(full = false) {
   if (!S.geometry) return;
-  if (full || !S.analysis) S.analysis = geo.analyze(S.geometry);
+  const known = S.geometry.userData.check; // already checked by the computer that runs the app (network mode)
+  if (full || !S.analysis) S.analysis = known ? { ...known, volume: geo.volumeOf(S.geometry) } : geo.analyze(S.geometry);
   else S.analysis.volume = geo.volumeOf(S.geometry);
   const a = S.analysis;
   $('btnExport').textContent = (S.cut || S.hidden.length) ? `Export ${geo.partCount(S.geometry) + S.hidden.length} parts (.zip)` : 'Export STL';
@@ -165,12 +173,17 @@ function transformAll(M, bed = true) {
     S.objects = S.objects.map((o) => ({ ...o, soup: geo.transformSoup(o.soup, total) }));
     if (Pk.on) pkBuild();
   }
+  const grow = Math.min(...new THREE.Vector3().setFromMatrixScale(total).toArray());
+  if (Math.abs(grow - 1) > 1e-6) for (const [n, m] of Ho.made) Ho.made.set(n, { ...m, wall: m.wall * grow }); // hollow walls scale along
   if (!total.equals(new THREE.Matrix4())) weaponTransform(total); // the marked grip line follows the model
-  if (!total.equals(new THREE.Matrix4())) hwTransform(total); // and so do the dowel / nut holes
   if (!total.equals(new THREE.Matrix4())) jtTransform(total); // and the ball joints
   g.computeBoundingBox();
   g.computeBoundingSphere();
   geo.rebuildBvh(g);
+  if (!total.equals(new THREE.Matrix4())) { // and so do the dowel / nut / Lego holes (after the BVH: they measure the model again)
+    if (Lg.done?.geometry === g) Lg.done = { ...Lg.done, M: total.clone().multiply(Lg.done.M) };
+    hwTransform(total);
+  }
   logos.rebuildAll();
   invalidatePreview();
   updateInfo(false);
@@ -187,7 +200,7 @@ async function loadFile(file, sidecars = []) {
     const r = await loadAny(file, sidecars);
     busy('Preparing mesh…');
     await paint();
-    setModel(file.name, r);
+    await setModel(file.name, r);
     const hint = S.objects ? `This file holds ${S.objects.length} separate objects. To export them as a few pieces (the person, each weapon…) instead of one lump or hundreds of loose bits, press “Pick pieces” in the top bar.` : '';
     const msg = [r.note, hint].filter(Boolean).join('\n');
     if (msg) toast(msg, false, hint ? 10000 : 3000);
@@ -226,9 +239,10 @@ async function loadGroup(files, sidecars = []) {
     logos.clear();
     cropUndo.length = 0; refreshUndo();
     if (Pk.on) pkClose();
+    const g = await heavy.weldParts(soups);
     S.objects = null; S.picked = false;
     S.name = 'group'; S.units = 'mm'; $('units').value = 'mm';
-    installGeometry(geo.geometryFromParts(soups));
+    installGeometry(g);
     S.partNames = names; S.group = true; S.hidden = []; partSel = 0;
     weaponReset(); hwReset(); jtReset();
     transformAll(new THREE.Matrix4(), true);
@@ -238,7 +252,7 @@ async function loadGroup(files, sidecars = []) {
     $('btnExport').disabled = false;
     renderLogoList(); renderLogoProps();
     viewer.frame([-1, -1.2, 0.9]);
-    const open = geo.partSoups(S.geometry).map((sp, i) => ({ i, an: geo.analyze(geo.previewGeometry(sp)) })).filter((x) => !x.an.watertight);
+    const open = (await heavy.checkParts(geo.partSoups(S.geometry))).map((an, i) => ({ i, an })).filter((x) => !x.an.watertight);
     toast(`Loaded ${files.length} files as separate parts, each where its file put it. Use the Parts box to move one against the others, then cut with keys.${open.length ? `\n⚠ ${open.map((x) => names[x.i]).join(', ')} ${open.length === 1 ? 'isn’t' : 'aren’t'} watertight. Press “Repair model” at the top to fix ${open.length === 1 ? 'it' : 'them'}, since cutting needs closed parts.` : ''}`, open.length > 0, 9000);
   } catch (e) {
     console.error(e);
@@ -260,6 +274,7 @@ const cleanBase = (n) => {
   return b || 'model';
 };
 function renderParts() {
+  hoRender();
   const n = S.geometry ? geo.partCount(S.geometry) : 1;
   renderPartsDD();
   $('pParts').hidden = n < 2;
@@ -528,17 +543,26 @@ function renamePart(hidden, i, raw) {
   const cur = hidden ? S.hidden[i].name : visNames()[i];
   taken.delete(cur);
   if (!name || taken.has(name)) { toast(!name ? 'A part needs a name.' : `There is already a part called “${name}”.`, true); renderParts(); return; }
+  if (Ho.made.has(cur)) { Ho.made.set(name, Ho.made.get(cur)); if (name !== cur) Ho.made.delete(cur); }
+  if (Ho.sel.delete(cur)) Ho.sel.add(name);
   if (hidden) S.hidden = S.hidden.map((h, k) => (k === i ? { ...h, name } : h));
   else { const names = visNames(); names[i] = name; S.partNames = names; }
   renderParts();
   renderBed();
 }
-function rebuildFromParts(soups, names) {
-  installGeometry(geo.geometryFromParts(soups));
+async function rebuildFromParts(soups, names) {
+  installGeometry(await partsMesh(soups));
   S.partNames = names;
   transformAll(new THREE.Matrix4(), false); // nothing moves
   updateInfo(true);
   viewer.requestRender();
+}
+/** Several soups (one part each), or one soup -> the shown mesh. In network mode that takes a moment, so say so (unless a message is already up). */
+async function partsMesh(soups) {
+  const weld = Array.isArray(soups) ? heavy.weldParts : heavy.weldModel;
+  if (!heavy.REMOTE || !$('busy').hidden) return weld(soups);
+  busy('Building the model…');
+  try { return await weld(soups); } finally { busy(false); }
 }
 function hidePart(i) {
   if (geo.partCount(S.geometry) < 2) { toast('At least one part has to stay visible.', true); return; }
@@ -572,13 +596,14 @@ $('partsShowAll').addEventListener('click', () => {
 });
 document.addEventListener('mousedown', (e) => { if (ddOpen && !$('partsDD').contains(e.target)) setDD(false); });
 
-function movePart(d) {
+async function movePart(d) {
   if (!S.geometry || !(Math.abs(d.x) + Math.abs(d.y) + Math.abs(d.z) > 1e-9)) return;
   const snap = snapshot();
   const soups = geo.partSoups(S.geometry);
   soups[partSel] = geo.transformSoup(soups[partSel], new THREE.Matrix4().makeTranslation(d.x, d.y, d.z));
+  const g = await partsMesh(soups);
   pushUndo(snap);
-  installGeometry(geo.geometryFromParts(soups));
+  installGeometry(g);
   transformAll(new THREE.Matrix4(), false); // everything else stays where it is
   updateInfo(true);
   viewer.requestRender();
@@ -601,7 +626,7 @@ $('partAlign').addEventListener('click', () => {
 });
 $('partUndo').addEventListener('click', () => undo());
 
-function setModel(name, { soup, units, yUp, objects }) {
+async function setModel(name, { soup, units, yUp, objects }) {
   invalidatePreview();
   if (Pk.on) pkClose();
   S.objects = null; S.picked = false; S.srcName = name;
@@ -611,13 +636,13 @@ function setModel(name, { soup, units, yUp, objects }) {
   S.partNames = null;
   S.hidden = [];
   S.group = false;
-  weaponReset(); hwReset(); jtReset();
+  weaponReset(); hwReset(); jtReset(); hoReset();
   S.name = name;
   S.units = units;
   $('units').value = units;
   const k = UNIT_MM[units];
   if (k !== 1) for (let i = 0; i < soup.length; i++) soup[i] *= k;
-  const g = geo.geometryFromSoup(soup);
+  const g = await heavy.weldModel(soup);
   if (!g.index.count) throw new Error('No usable triangles in this file.');
   installGeometry(g);
   if (yUp) { g.applyMatrix4(new THREE.Matrix4().makeRotationX(Math.PI / 2)); }
@@ -825,14 +850,15 @@ function syncPick() {
 }
 
 /** Back to the whole file as one merged model (used when picking again after pieces were already made). */
-function pkShowWhole() {
+async function pkShowWhole() {
+  const g = await partsMesh(catSoups(S.objects.map((o) => o.soup)));
   invalidatePreview();
   measure.clear(); measure.setOn(false);
   logos.clear();
   cropUndo.length = 0; refreshUndo();
   S.partNames = null; S.hidden = []; S.group = false; S.name = S.srcName; partSel = 0;
   weaponReset(); hwReset(); jtReset();
-  installGeometry(geo.geometryFromSoup(catSoups(S.objects.map((o) => o.soup))));
+  installGeometry(g);
   transformAll(new THREE.Matrix4(), false);
   updateInfo(true);
   renderLogoList(); renderLogoProps();
@@ -852,10 +878,11 @@ async function pkApply() {
     names.push(n);
   }
   const leftOut = Pk.keepLeft ? [] : free.map((i) => Pk.labels[i]);
+  const g = await partsMesh(soups);
   const snap = snapshot();
   pushUndo(snap);
   pkClose();
-  installGeometry(geo.geometryFromParts(soups));
+  installGeometry(g);
   S.partNames = names; S.group = false; S.hidden = []; S.picked = true; partSel = 0;
   S.name = names.length === 1 ? names[0] : S.srcName;
   weaponReset(); hwReset(); jtReset();
@@ -869,7 +896,7 @@ async function pkApply() {
 $('btnPick').addEventListener('click', async () => {
   if (!S.objects) return;
   if (S.picked && !(await askUser('Start picking again from the file’s original objects? The pieces you have now (and anything done to them since: repair, cuts, logos…) are dropped.', 'Start again', 'Keep what I have'))) return;
-  if (S.picked || S.cut || S.hidden.length) pkShowWhole();
+  if (S.picked || S.cut || S.hidden.length) await pkShowWhole();
   pkOpen();
 });
 $('pkAll').addEventListener('click', () => pkSetSel(() => true));
@@ -940,14 +967,14 @@ for (const axis of ['X', 'Y', 'Z']) {
     if (!(val > 0) || !cur[key]) { updateBounds(); return; }
     const f = val / cur[key];
     const s = $('lockProp').checked ? [f, f, f] : [key === 'x' ? f : 1, key === 'y' ? f : 1, key === 'z' ? f : 1];
-    transformAll(new THREE.Matrix4().makeScale(...s));
+    scaleModel(new THREE.Matrix4().makeScale(...s));
   });
 }
 $('units').addEventListener('change', (e) => {
   if (!S.geometry) return;
   const f = UNIT_MM[e.target.value] / UNIT_MM[S.units];
   S.units = e.target.value;
-  transformAll(new THREE.Matrix4().makeScale(f, f, f));
+  scaleModel(new THREE.Matrix4().makeScale(f, f, f));
 });
 document.querySelectorAll('[data-rot]').forEach((b) => b.addEventListener('click', () => {
   if (!S.geometry) return;
@@ -1007,9 +1034,10 @@ $('mApply').addEventListener('click', () => {
   const tot = measure.total(), target = parseFloat($('mTarget').value);
   if (!S.geometry || !(tot > 0) || !(target > 0)) return;
   const f = target / tot;
-  transformAll(new THREE.Matrix4().makeScale(f, f, f));
-  viewer.frame();
-  toast(`Scaled by ×${f.toFixed(3)}. The measured pieces now add up to ${f1(measure.total())} mm.`, false, 5000);
+  scaleModel(new THREE.Matrix4().makeScale(f, f, f)).then((said) => {
+    viewer.frame();
+    if (!said) toast(`Scaled by ×${f.toFixed(3)}. The measured pieces now add up to ${f1(measure.total())} mm.`, false, 5000);
+  });
 });
 
 // ------------------------------------------------------------------ crop
@@ -1100,6 +1128,8 @@ function snapshot() {
     geometry: S.geometry.clone(),
     partNames: S.partNames,
     hidden: S.hidden.slice(),
+    hollow: new Map(Ho.made),
+    lego: Lg.done && { ...Lg.done, live: Lg.done.geometry === S.geometry },
     items: logos.items.slice(),
     frames: logos.items.map((it) => ({ it, pos: it.frame.pos.clone(), n: it.frame.n.clone(), u: it.frame.u.clone() })),
   };
@@ -1117,6 +1147,7 @@ function refreshUndo() {
   $('hwUndo').disabled = cropUndo.length === 0;
   $('jtUndo').disabled = cropUndo.length === 0;
   $('pUndo').disabled = cropUndo.length === 0;
+  $('hoUndo').disabled = cropUndo.length === 0;
 }
 
 $('btnCropApply').addEventListener('click', async () => {
@@ -1126,9 +1157,10 @@ $('btnCropApply').addEventListener('click', async () => {
   await paint();
   try {
     const snap = snapshot();
-    const { soup, loose } = await geo.cropSoup(geo.soupFromGeometry(S.geometry), crop.min.clone(), crop.max.clone());
+    const { soup, loose } = await heavy.cropSoup(geo.soupFromGeometry(S.geometry), crop.min.clone(), crop.max.clone());
+    const g = await heavy.weldModel(soup);
     pushUndo(snap);
-    installGeometry(geo.geometryFromSoup(soup));
+    installGeometry(g);
     transformAll(new THREE.Matrix4(), true); // re-seat on the bed (logos follow)
     updateInfo(true);
     toast(loose ? 'Cropped. This model has open edges, so the cut may have small gaps. Check the Mesh check line.' : 'Cropped. The cut face is closed so the model stays solid.', loose, 5000);
@@ -1145,6 +1177,9 @@ function undo() {
   installGeometry(snap.geometry);
   S.partNames = snap.partNames;
   S.hidden = (snap.hidden || []).slice();
+  Ho.made = new Map(snap.hollow); Ho.note = '';
+  Lg.done = snap.lego ? { ...snap.lego, geometry: snap.lego.live ? S.geometry : null } : null;
+  if (snap.holes) Hw.items = snap.holes; // undoing a cut puts its holes back, to change and cut again
   logos.items = snap.items.slice();
   for (const f of snap.frames) { f.it.frame.pos.copy(f.pos); f.it.frame.n.copy(f.n); f.it.frame.u.copy(f.u); }
   if (!logos.items.includes(logos.selected)) logos.selected = logos.items[logos.items.length - 1] || null;
@@ -1157,6 +1192,7 @@ function undo() {
   refreshUndo();
   renderLogoList();
   renderLogoProps();
+  if (snap.holes) hwChanged();
 }
 $('btnCropUndo').addEventListener('click', undo);
 $('btnLogoUndo').addEventListener('click', undo);
@@ -1181,7 +1217,7 @@ async function repairParts() {
       let g = geo.geometryFromSoup(soups[i].slice());
       let an = geo.analyze(g);
       if (!an.watertight) {
-        const r = repair.repairGeometry(g);
+        const r = await heavy.repairGeometry(g);
         g = r.geometry; an = r.report.after;
         if (an.watertight) fixed.push(nm);
         else {
@@ -1192,15 +1228,16 @@ async function repairParts() {
             await paint();
           }
           if (rebuild) {
-            try { g = await repair.rebuildSolid(g, (n) => busy(`Rebuilding ${nm} as a solid… (${Math.round(n / 1000)}k samples)`)); rebuilt.push(nm); }
+            try { g = await heavy.rebuildSolid(g, (n) => busy(`Rebuilding ${nm} as a solid… (${Math.round(n / 1000)}k samples)`)); rebuilt.push(nm); }
             catch (err) { console.warn(err); stuck.push(nm); }
           } else stuck.push(nm);
         }
       }
       out.push(geo.soupFromGeometry(g));
     }
+    const g = await heavy.weldParts(out);
     pushUndo(snap);
-    installGeometry(geo.geometryFromParts(out));
+    installGeometry(g);
     transformAll(new THREE.Matrix4(), false);
     updateInfo(true);
     const bits = [];
@@ -1224,7 +1261,7 @@ async function repairModel({ keepKeys = false } = {}) {
   await paint();
   try {
     const snap = snapshot();
-    const { geometry, report } = repair.repairGeometry(S.geometry);
+    const { geometry, report } = await heavy.repairGeometry(S.geometry);
     let g = geometry, an = report.after, rebuilt = false;
     if (!an.watertight) {
       busy(false);
@@ -1239,8 +1276,8 @@ async function repairModel({ keepKeys = false } = {}) {
       busy('Rebuilding the model as a solid…');
       await paint();
       try {
-        g = await repair.rebuildSolid(g, (n) => busy(`Rebuilding the model as a solid… (${Math.round(n / 1000)}k samples)`));
-        an = geo.analyze(g);
+        g = await heavy.rebuildSolid(g, (n) => busy(`Rebuilding the model as a solid… (${Math.round(n / 1000)}k samples)`));
+        an = g.userData.check || geo.analyze(g);
         rebuilt = true;
       } catch (err) {
         console.warn(err);
@@ -1276,10 +1313,12 @@ $('btnRepair').addEventListener('click', () => repairModel());
 // ------------------------------------------------------------------ split into parts
 // A file often holds several objects that don't touch (a doll's limbs, a kit of pieces). Count them, and split them into
 // parts in one go, the same kind of parts a cut makes: own colour, own name, own STL in the export ZIP, still cuttable.
-let splitPlan = null; // { g, pieces: soups per visible part }
+let splitPlan = null; // { g, counts: loose pieces per visible part, pieces: their soups (left out when only the counts are known) }
 function planSplit() {
   if (splitPlan && splitPlan.g === S.geometry) return splitPlan;
-  splitPlan = { g: S.geometry, pieces: geo.partSoups(S.geometry).map((sp) => geo.splitSolids(sp)) };
+  const known = S.geometry.userData.pieces; // already counted by the computer that runs the app (network mode)
+  const pieces = known ? null : geo.partSoups(S.geometry).map((sp) => geo.splitSolids(sp));
+  splitPlan = { g: S.geometry, pieces, counts: known || pieces.map((l) => l.length) };
   return splitPlan;
 }
 function syncSplit() {
@@ -1287,10 +1326,10 @@ function syncSplit() {
   if (!S.geometry) { b.hidden = true; return; }
   let p;
   try { p = planSplit(); } catch (e) { console.warn('split count failed', e); b.hidden = true; return; }
-  const extra = p.pieces.reduce((n, l) => n + l.length - 1, 0);
+  const extra = p.counts.reduce((n, c) => n + c - 1, 0);
   b.hidden = extra < 1;
   if (extra < 1) return;
-  const now = p.pieces.length, after = now + extra;
+  const now = p.counts.length, after = now + extra;
   b.textContent = now > 1 ? `Split parts (${now} → ${after})` : `Split into ${after} parts`;
   b.classList.add('accent');
 }
@@ -1300,6 +1339,7 @@ $('btnSplit').addEventListener('click', async () => {
   await paint();
   try {
     const p = planSplit();
+    p.pieces ||= await heavy.splitAll(geo.partSoups(S.geometry));
     const names = visNames();
     const single = p.pieces.length === 1 && !S.partNames;
     const soups = [], outNames = [];
@@ -1317,7 +1357,7 @@ $('btnSplit').addEventListener('click', async () => {
     const snap = snapshot();
     pushUndo(snap);
     partSel = 0;
-    rebuildFromParts(soups, outNames);
+    await rebuildFromParts(soups, outNames);
     toast(`Split into ${soups.length} parts${before > 1 ? ` (was ${before})` : ''}. Each has its own colour and its own STL in the export ZIP; use the Parts list (top right) to rename or hide them, and Cut with keys still works on them. Undo is available.`, false, 9000);
   } catch (e) {
     console.error(e);
@@ -1920,7 +1960,7 @@ let keepKeysOnce = false;
 function keysGeometryChanged() {
   if (keepKeysOnce) { keepKeysOnce = false; if (inCut()) { syncKeysUI(); refreshKeys(true); } return; } // same shape, just cleaned up: keep the keys
   keysStale = true;
-  if (inCut()) resetKeys(); else { sec = null; keys = []; planes = []; activeP = null; clearKeysGroup(); setSeeThrough(false); }
+  if (inCut()) resetKeys(); else { sec = null; keys = []; planes = []; activeP = null; clearKeysGroup(); setSeeThrough(cutTab === 'hollow' && !!S.geometry); }
   if (cutTab === 'print' && S.geometry) thCheck();
 }
 
@@ -1936,6 +1976,7 @@ function thClearOverlay() {
   for (const c of Th.group.children.slice()) { Th.group.remove(c); c.geometry.dispose(); }
 }
 function thInvalidate() {
+  Ho.soups = null;
   if (Th.working || !Th.shells) return;
   Th.shells = null; Th.note = '';
   thClearOverlay();
@@ -2031,13 +2072,13 @@ async function thCheck() {
   busy('Measuring wall thickness…');
   await paint();
   try {
-    const list = [];
-    geo.partSoups(S.geometry).forEach((sp, pi) => thin.solidsOf(sp).forEach((so) => list.push({ part: pi, soup: so })));
+    const list = heavy.REMOTE ? await heavy.measureAll(geo.partSoups(S.geometry), busy) : [];
+    if (!heavy.REMOTE) geo.partSoups(S.geometry).forEach((sp, pi) => thin.solidsOf(sp).forEach((so) => list.push({ part: pi, soup: so })));
     let t0 = performance.now();
     for (let i = 0; i < list.length; i++) {
       const sh = list[i];
       sh.n = i + 1; sh.sel = false;
-      sh.m = thin.measureSolid(sh.soup);
+      sh.m ||= thin.measureSolid(sh.soup);
       sh.size = geo.soupBox(sh.soup).getSize(new THREE.Vector3());
       if (performance.now() - t0 > 150) { busy(`Measuring wall thickness… ${i + 1} / ${list.length} pieces`); await paint(); t0 = performance.now(); }
     }
@@ -2050,7 +2091,7 @@ async function thCheck() {
 }
 
 /** Rebuild the model from these pieces (new soups after thickening, or fewer after deleting). */
-function thApply(keep, bed) {
+async function thApply(keep, bed) {
   const snap = snapshot();
   const names = visNames();
   const soups = [], outNames = [];
@@ -2064,14 +2105,14 @@ function thApply(keep, bed) {
   Th.working = true;
   try {
     if (!S.partNames && names.length === 1) {
-      const g = geo.geometryFromSoup(soups[0]); // can fail on a huge result: nothing has changed yet
+      const g = await heavy.weldModel(soups[0]); // can fail on a huge result: nothing has changed yet
       pushUndo(snap);
       installGeometry(g);
       transformAll(new THREE.Matrix4(), bed);
       updateInfo(true);
     } else {
       pushUndo(snap);
-      try { rebuildFromParts(soups, outNames); } catch (e) { cropUndo.pop(); refreshUndo(); throw e; }
+      try { await rebuildFromParts(soups, outNames); } catch (e) { cropUndo.pop(); refreshUndo(); throw e; }
     }
   } finally { Th.working = false; }
   Th.shells = null;
@@ -2102,7 +2143,7 @@ $('pDelete').addEventListener('click', async () => {
   if (!del.length) return;
   if (!keep.length) { toast('That would delete the whole model. Untick at least one piece.', true); return; }
   if (!(await askUser(`Delete ${del.length} piece${del.length === 1 ? '' : 's'} from the model?\n\nUndo brings ${del.length === 1 ? 'it' : 'them'} back.`, 'Delete', 'Cancel'))) return;
-  try { thApply(keep, true); } catch (e) { console.error(e); toast('Delete failed: ' + (e.message || e), true, 9000); thButtons(); return; }
+  try { await thApply(keep, true); } catch (e) { console.error(e); toast('Delete failed: ' + (e.message || e), true, 9000); thButtons(); return; }
   Th.note = `Deleted ${del.length} piece${del.length === 1 ? '' : 's'}.`;
   await thCheck();
 });
@@ -2120,16 +2161,14 @@ $('pThicken').addEventListener('click', async () => {
   const minT = Th.minT;
   try {
     busy('Loading the geometry engine…'); await paint();
-    const wasm = await geo.getManifold();
+    if (!heavy.REMOTE) await geo.getManifold();
     let t0 = 0;
     for (let i = 0; i < targets.length; i++) {
       if (performance.now() - t0 > 150 || i === 0) { busy(`Thickening thin areas… piece ${i + 1} of ${targets.length}`); await paint(); t0 = performance.now(); }
-      const r = thin.thickenSolid(wasm, targets[i].soup, targets[i].m, minT);
+      const r = await heavy.thicken(targets[i].soup, targets[i].m, minT);
       if (r.error) { skipped++; why = r.error; continue; }
       results.set(targets[i], r.soup); done++;
-      const m2 = thin.measureSolid(r.soup); // how thin is it now?
-      const st2 = thin.thinStats(m2, minT);
-      after += st2.thinArea; afterTotal += m2.total;
+      after += r.thinArea; afterTotal += r.total; // how thin is it now?
     }
   } catch (e) {
     console.error(e);
@@ -2139,13 +2178,115 @@ $('pThicken').addEventListener('click', async () => {
   }
   Th.working = false; busy(false);
   if (!done) { toast(why || 'Nothing was changed.', true, 8000); thButtons(); return; }
-  try { thApply(Th.shells.map((s) => (results.has(s) ? { ...s, soup: results.get(s) } : s)), false); }
+  try { await thApply(Th.shells.map((s) => (results.has(s) ? { ...s, soup: results.get(s) } : s)), false); }
   catch (e) { console.error(e); toast(e.message || String(e), true, 12000); thButtons(); return; }
   const pc = (a, t) => (t ? (a / t) * 100 : 0).toFixed(1);
   const tris = S.geometry ? S.geometry.index.count / 3 : 0;
   Th.note = `Thickened the thin areas of ${done} piece${done === 1 ? '' : 's'} to ${minT.toFixed(2)} mm${skipped ? ` (${skipped} skipped: not closed solids, try “Repair model”)` : ''}. Thin surface in ${done === 1 ? 'it' : 'them'}: ${pc(before, total)}% → ${pc(after, afterTotal)}%. Pointed tips and sharp edges can stay a little thin; they print fine. The model now has ${tris.toLocaleString('en-US')} triangles.`;
   await thCheck();
 });
+
+// ------------------------------------------------------------------ hollow (one piece or a group at a time, each with its own wall)
+const hoMat = new THREE.MeshBasicMaterial({ color: 0x4aa3ff, side: THREE.DoubleSide, transparent: true, opacity: 0.16, depthWrite: false });
+function hoReset() { Ho.sel.clear(); Ho.made.clear(); Ho.note = ''; }
+function hoRender() {
+  const on = cutTab === 'hollow' && !!S.geometry;
+  Ho.group.visible = on;
+  if (!on) return;
+  setSeeThrough(true);
+  const names = visNames(), soups = Ho.soups ||= geo.partSoups(S.geometry);
+  for (const n of Ho.sel) if (!names.includes(n)) Ho.sel.delete(n);
+  const ul = $('hoList');
+  ul.innerHTML = '';
+  names.forEach((name, i) => {
+    const li = document.createElement('li');
+    li.className = Ho.sel.has(name) ? 'sel' : '';
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = Ho.sel.has(name); cb.setAttribute('aria-label', name);
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = name;
+    const s = geo.soupBox(soups[i]).getSize(new THREE.Vector3()), sm = document.createElement('small');
+    sm.textContent = `${f1(s.x)} × ${f1(s.y)} × ${f1(s.z)} mm`;
+    nm.appendChild(sm);
+    const pc = document.createElement('span'), m = Ho.made.get(name);
+    pc.className = 'pc' + (m ? ' ok' : '');
+    pc.textContent = m ? `hollow, ${m.wall.toFixed(2)} mm` : '';
+    li.append(cb, nm, pc);
+    li.addEventListener('click', () => hoTick(name));
+    ul.appendChild(li);
+  });
+  // on the model: ticked pieces orange, hollow spaces blue
+  for (const c of Ho.group.children.slice()) { Ho.group.remove(c); c.geometry.dispose(); }
+  const add = (soup, mat) => {
+    if (!soup.length) return;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(soup, 3));
+    const m = new THREE.Mesh(g, mat); m.raycast = () => {};
+    Ho.group.add(m);
+  };
+  add(soupJoin(soups.filter((_, i) => Ho.sel.has(names[i]))), thMatSel);
+  add(soupJoin(names.flatMap((n, i) => hollow.takeOut(soups[i], Ho.made.get(n)?.spaces).spaces)), hoMat);
+  hoButtons();
+  viewer.requestRender();
+}
+function hoButtons() {
+  const n = Ho.sel.size, multi = S.geometry ? visNames().length > 1 : false;
+  $('hoWallV').textContent = Ho.wall.toFixed(2) + ' mm';
+  $('hoGo').textContent = n ? `Hollow ${n === 1 ? '1 piece' : n + ' pieces'} at ${Ho.wall.toFixed(2)} mm` : 'Hollow ticked';
+  $('hoGo').disabled = Ho.working || !n;
+  $('hoFill').disabled = Ho.working || ![...Ho.sel].some((k) => Ho.made.has(k));
+  $('hoNote').textContent = [Ho.note, S.geometry && !multi && !Ho.note ? 'This model is one piece. Cut it first if only some of it should be hollow.' : '', S.hidden.length ? 'Hidden parts are not in this list.' : ''].filter(Boolean).join('\n');
+}
+function hoTick(name) { if (!Ho.sel.delete(name)) Ho.sel.add(name); hoRender(); }
+function hoClick(e) {
+  if (!S.mesh) return;
+  const rc = viewer.pickRay(e.clientX, e.clientY); rc.firstHitOnly = true;
+  const hit = rc.intersectObject(S.mesh, false)[0];
+  if (hit) hoTick(visNames()[S.geometry.attributes.part?.array[hit.face.a] ?? 0]);
+}
+/** Hollow the ticked pieces (wall in mm), or fill them again (wall 0). */
+async function hoRun(wall) {
+  if (!S.geometry || Ho.working) return;
+  const names = visNames(), todo = names.map((n, i) => i).filter((i) => Ho.sel.has(names[i]) && (wall || Ho.made.has(names[i])));
+  if (!todo.length) return;
+  Ho.working = true; hoButtons();
+  const what = wall ? 'Hollowing' : 'Filling';
+  busy(`${what}…`);
+  await paint();
+  try {
+    const snap = snapshot(), soups = geo.partSoups(S.geometry), bad = [], tips = [], made = new Map(Ho.made), done = [];
+    let before = 0, after = 0;
+    for (const [k, i] of todo.entries()) {
+      const say = async (m) => { busy(`${what} ${names[i]}${todo.length > 1 ? ` (${k + 1} of ${todo.length})` : ''}${m ? ': ' + m : ''}…`); await paint(); };
+      await say('');
+      const r = await heavy.hollowPiece(soups[i], wall, made.get(names[i])?.spaces || [], say);
+      if (r.error) { bad.push(`${names[i]} ${r.error}.`); continue; }
+      soups[i] = r.soup; before += r.before; after += r.after; done.push(names[i]);
+      if (wall) made.set(names[i], { wall, spaces: r.spaces }); else made.delete(names[i]);
+      if (r.rooms > 1) tips.push(`${names[i]} has ${r.rooms} separate hollow spaces: each needs its own drain hole.`);
+      if (r.loose) tips.push(`${names[i]} has a closed pocket inside, and the wall around it is loose in the hollow space.`);
+    }
+    if (done.length) {
+      const tris = soups.reduce((n, a) => n + a.length / 9, 0);
+      if (tris > 6e6) throw new Error(`the result would have ${(tris / 1e6).toFixed(1)} million triangles, more than this app can hold. Hollow fewer pieces`);
+      const old = Ho.made, partNames = S.partNames;
+      pushUndo(snap);
+      try { Ho.made = made; await rebuildFromParts(names.length > 1 ? soups : soups[0], names.length > 1 ? names : partNames); }
+      catch (e) { cropUndo.pop(); refreshUndo(); Ho.made = old; throw e; }
+      for (const n of done) Ho.sel.delete(n); // ready to tick the next group
+      const cc = (v) => (v / 1000).toFixed(2);
+      Ho.note = [wall ? `Hollowed ${done.join(', ')} with a ${wall.toFixed(2)} mm wall: ${cc(before)} → ${cc(after)} cm³ (${Math.round((1 - after / before) * 100)}% less).` : `${done.join(', ')} ${done.length === 1 ? 'is' : 'are'} solid again.`, ...tips, ...bad].join('\n');
+    } else Ho.note = bad.join('\n');
+    if (bad.length) toast(bad.join('\n'), true, 9000);
+  } catch (e) {
+    console.error(e);
+    toast(`${what} failed: ` + (e.message || e), true, 9000);
+  } finally { Ho.working = false; busy(false); hoRender(); }
+}
+$('hoWall').addEventListener('input', () => { Ho.wall = parseFloat($('hoWall').value); hoButtons(); });
+$('hoAll').addEventListener('click', () => { if (S.geometry) { Ho.sel = new Set(visNames()); hoRender(); } });
+$('hoNone').addEventListener('click', () => { Ho.sel.clear(); hoRender(); });
+$('hoGo').addEventListener('click', () => hoRun(Ho.wall));
+$('hoFill').addEventListener('click', () => hoRun(0));
+$('hoUndo').addEventListener('click', () => undo());
 
 function setCutTab(tab) {
   cutTab = tab;
@@ -2154,25 +2295,29 @@ function setCutTab(tab) {
   $('tabKeys').hidden = tab !== 'keys';
   $('tabPlanes').hidden = tab !== 'planes';
   $('tabWeapons').hidden = tab !== 'weapons';
-  $('tabHardware').hidden = tab !== 'hardware';
+  $('tabHardware').hidden = !hwOn();
+  if (hwOn()) Hw.mode = tab;
+  $('hwIntro').hidden = $('hwFoot').hidden = Hw.mode === 'lego'; $('lgIntro').hidden = $('lgFoot').hidden = Hw.mode !== 'lego';
   $('tabJoints').hidden = tab !== 'joints';
+  $('tabHollow').hidden = tab !== 'hollow';
   $('tabPrint').hidden = tab !== 'print';
-  $('cutActions').hidden = $('cutLegend').hidden = tab === 'crop' || tab === 'weapons' || tab === 'hardware' || tab === 'joints' || tab === 'print';
+  $('cutActions').hidden = $('cutLegend').hidden = tab === 'crop' || tab === 'weapons' || hwOn() || tab === 'joints' || tab === 'hollow' || tab === 'print';
   Th.group.visible = tab === 'print';
   if (tab === 'print') thRender();
   wGroup.visible = tab === 'weapons';
-  hwGroup.visible = tab === 'hardware';
-  if (tab !== 'hardware' && Hw.picking) setHwPick(null);
+  hwGroup.visible = hwOn();
+  if (Hw.picking && (!hwOn() || (Hw.picking === 'lego') !== (tab === 'lego'))) setHwPick(null);
   jtGroup.visible = tab === 'joints';
   if (tab !== 'joints' && Jt.picking) setJtPick(null);
   if (tab !== 'weapons' && Wp.picking) setWeaponPick(null);
   if (tab === 'weapons') { drawWeapon(); syncWeaponUI(); }
-  if (tab === 'hardware') { geo.getManifold(); hwChanged(); } else hwGizSync();
+  if (hwOn()) { geo.getManifold(); hwChanged(); } else hwGizSync();
   if (tab === 'joints') jtChanged(); else jtGizSync();
   if (tab === 'keys' || tab === 'planes') {
     if (S.geometry) { crop.min.copy(bodyBox().min); crop.max.copy(bodyBox().max); syncCropUI(); applyCropPreview(); }
     if (keysStale) resetKeys(); else { syncKeysUI(); refreshKeys(true); }
-  } else { clearKeysGroup(); setSeeThrough(tab === 'hardware' || tab === 'joints'); viewer.requestRender(); }
+  } else { clearKeysGroup(); setSeeThrough(hwOn() || tab === 'joints' || tab === 'hollow'); viewer.requestRender(); }
+  hoRender();
 }
 document.querySelectorAll('#cutTabs button').forEach((b) => b.addEventListener('click', () => setCutTab(b.dataset.tab)));
 
@@ -2530,13 +2675,14 @@ $('btnKeysApply').addEventListener('click', async () => {
       const keyedIdx = new Set(use.map((k) => k.isl));
       const o0 = keyOpts();
       const o = { ...o0, progress: busy, cutIslands: sec.islands.filter((_, i) => keyedIdx.has(i)), uncut: sec.islands.filter((_, i) => !keyedIdx.has(i)) };
-      const local = await geo.splitPartsWithKeys(parts.map((p) => geo.transformSoup(p.soup, frame.M)), o, use);
+      const local = await heavy.splitPartsWithKeys(parts.map((p) => geo.transformSoup(p.soup, frame.M)), o, use);
       const res = local.map((r) => ({ ...r, soup: r.side ? geo.transformSoup(r.soup, frame.Minv) : parts[r.from].soup }));
       parts = res.map((r) => ({ soup: r.soup, name: parts[r.from].name, split: !!r.side || parts[r.from].split, orig: parts[r.from].orig }));
       gNow = null;
       keyCount += use.length; realKeys += use.filter((k) => k.style !== 'flat').length; planesUsed++; uncutN += sec.islands.length - keyedIdx.size;
     }
     if (!keyCount) { loadPlane(mine.P); refreshKeys(true); toast(K.off.size ? 'Nothing to cut: tick a piece the plane crosses (under “Pieces to cut”).' : (K.style === 'flat' ? 'Nothing to cut: the plane has to cross the model.' : 'Nothing to cut: the plane has to cross the model (and have a key in the piece).'), true); return; }
+    const cutMesh = await heavy.weldParts(parts.map((p) => p.soup));
     pushUndo(snap);
     // Short names: every piece the app named itself (or that was just cut) becomes Part_<number>; names you typed stay.
     const used = new Set(parts.filter((p) => !p.split && !isAutoName(p.name)).map((p) => p.name));
@@ -2547,7 +2693,7 @@ $('btnKeysApply').addEventListener('click', async () => {
       used.add(nm);
       return nm;
     });
-    installGeometry(geo.geometryFromParts(parts.map((p) => p.soup)));
+    installGeometry(cutMesh);
     S.partNames = names;
     transformAll(new THREE.Matrix4(), true); // re-seat on the bed; all parts move together
     updateInfo(true);
@@ -2685,10 +2831,11 @@ async function applyLogos(list) {
   await paint();
   try {
     const snap = snapshot();
-    const { soup, warnings } = await geo.buildFinal(S.geometry, S.analysis.watertight, { items: list, toolGeometry: (i) => logos.toolGeometry(i) }, busy);
+    const { soup, warnings } = await heavy.buildFinal(S.geometry, S.analysis.watertight, { items: list, toolGeometry: (i) => logos.toolGeometry(i) }, busy);
+    const g = await heavy.weldModel(soup);
     pushUndo(snap);
     for (const it of list) logos.remove(it);
-    installGeometry(geo.geometryFromSoup(soup));
+    installGeometry(g);
     transformAll(new THREE.Matrix4(), false); // refresh BVH, remaining logos, sizes
     updateInfo(true);
     renderLogoList();
@@ -3115,7 +3262,7 @@ async function takeWeaponOut() {
   await paint();
   try {
     const snap = snapshot();
-    const res = await geo.takeWeaponOut(parts[pi], {
+    const res = await heavy.takeWeaponOut(parts[pi], {
       A: Wp.A.clone(), B: Wp.B.clone(), dia: Wp.dia, fit: Wp.fit, freeR: Wp.free / 2, mode: Wp.mode, lockAt: Wp.lock / 100,
       spots: Wp.spots.map((s) => ({ p: s.p.clone(), r: s.r })),
     }, async (m) => { busy(m); await paint(); });
@@ -3130,7 +3277,7 @@ async function takeWeaponOut() {
     if (!S.partNames && parts.length === 1) names = [(S.name || 'figure').replace(/\.[^.]+$/, '')];
     busy('Building the model…');
     await paint();
-    rebuildFromParts(parts, names);
+    await rebuildFromParts(parts, names);
     Wp.A = Wp.B = Wp.axis = null; Wp.spots = [];
     drawWeapon(); syncWeaponUI();
     toast(`Weapon taken out. ${added.map((a) => a.name).join(' and ')} ${added.length === 1 ? 'is' : 'are'} in the Parts box (top right), hidden so you can keep working on the figure; they are in the export ZIP too. The hand now has a round ${Wp.dia} mm hole, and the pin on the weapon is ${(Wp.dia - Wp.fit).toFixed(2)} mm across.${(res.tips || []).length ? '\n' + res.tips.join('\n') : ''}${res.notes.length ? '\n⚠ ' + res.notes.join('\n⚠ ') : ''}`, res.notes.length > 0, 16000);
@@ -3148,6 +3295,8 @@ $('wTake').addEventListener('click', takeWeaponOut);
 // A 'box' is a square / rectangular hole; a 'shape' is a second file (a display stand, say) used as the cutter.
 const Hw = {
   items: [], sel: null, seq: 0, picking: null,
+  mode: 'hardware', // which tab the list shows: 'hardware' (dowels & nuts) or 'lego'
+  lego: {},
   dowel: { d: 8, gap: 1, depth: 30, through: false },
   nut: { nut: 'M5', gap: 0.2, nutDepth: 5, insert: 'side', plug: true, bolt: 'in', past: 6 },
   box: { w: 10, l: 10, gap: 0.2, depth: 10, through: false, keep: false },
@@ -3162,7 +3311,10 @@ hwGroup.visible = false;
 viewer.scene.add(hwGroup);
 const HW_DIRS = { '+x': [1, 0, 0], '-x': [-1, 0, 0], '+y': [0, 1, 0], '-y': [0, -1, 0], '+z': [0, 0, 1], '-z': [0, 0, -1] };
 const HW_SIDE = { '+x': 'the right', '-x': 'the left', '+y': 'the back', '-y': 'the front', '+z': 'the top', '-z': 'the bottom' };
-const hwSel = () => Hw.items.find((h) => h.id === Hw.sel) || null;
+/** The Dowels & nuts tab and the Lego tab share this list, its settings box and its handles; each shows only its own. */
+const hwOn = () => cutTab === 'hardware' || cutTab === 'lego';
+const hwHere = () => Hw.items.filter((h) => (h.type === 'lego') === (Hw.mode === 'lego'));
+const hwSel = () => hwHere().find((h) => h.id === Hw.sel) || null;
 /** The direction picked in the list (or straight into the clicked surface), before any tilt. */
 const hwBaseDir = (h) => (h.dirMode === 'normal' ? h.n.clone() : new THREE.Vector3(...HW_DIRS[h.dirMode])).normalize();
 /** Tilt: the picked direction leaned by tp and tq degrees, towards the two directions across it (as for the joints). */
@@ -3171,6 +3323,7 @@ function hwTiltBasis(h) {
   return { u, v, w };
 }
 function hwDir(h) {
+  if (h.fix) return h.fix.d.clone();
   const { u, v, w } = hwTiltBasis(h), r = Math.PI / 180;
   if (!h.tp && !h.tq) return w;
   return w.addScaledVector(u, Math.tan(h.tp * r)).addScaledVector(v, Math.tan(h.tq * r)).normalize();
@@ -3196,11 +3349,12 @@ function hwBaseX(h) {
 /** Which side of the user's shape goes in first; 'auto' keeps it the way up it is in its file. */
 const hwLeadKey = (h) => (h.lead !== 'auto' ? h.lead : h.dirMode === 'normal' ? nearestAxis(h.n) : h.dirMode);
 /** The slot side (local x) with the nut turned by h.spin about the bolt. */
-const hwSideVec = (h) => hwBaseX(h).applyAxisAngle(hwDir(h), ((h.spin || 0) * Math.PI) / 180);
+const hwSideVec = (h) => h.fix ? h.fix.x.clone() : hwBaseX(h).applyAxisAngle(hwDir(h), ((h.spin || 0) * Math.PI) / 180);
 const hwNut = (h) => geo.NUTS[h.nut] || geo.NUTS.M5;
-const hwTxt = (h) => h.type === 'box' ? `${f1(h.w)} × ${f1(h.l)} mm` : h.type === 'shape' ? hwEsc(h.shape.name) : h.type === 'dowel' ? `${f1(h.d)} mm rod` : `${h.nut} nut`;
+const hwTxt = (h) => h.type === 'lego' ? lgTxt(h) : h.type === 'box' ? `${f1(h.w)} × ${f1(h.l)} mm` : h.type === 'shape' ? hwEsc(h.shape.name) : h.type === 'dowel' ? `${f1(h.d)} mm rod` : `${h.nut} nut`;
 const hwEsc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const hwHoleTxt = (h) => {
+  if (h.type === 'lego') return lgHoleTxt(h);
   if (h.type === 'box') return `${f1(h.w + 2 * h.gap)} × ${f1(h.l + 2 * h.gap)} mm, ${h.through ? 'all the way through' : f1(h.depth) + ' mm deep'}`;
   if (h.type === 'shape') return `${h.size.map((v) => f1(v + 2 * h.gap)).join(' × ')} mm, ${f1(h.sink)} mm in`;
   if (h.type === 'dowel') return `⌀${f1(h.d + 2 * h.gap)} mm, ${h.through ? 'all the way through' : f1(h.depth) + ' mm deep'}`;
@@ -3272,7 +3426,8 @@ function bestSide(h) {
 function hwSpec(h) {
   const d = hwDir(h);
   const sp = { type: h.type, P: h.P.toArray(), dir: d.toArray(), gap: h.gap, part: h.part, reach: reachOf(h.P) };
-  if (h.type === 'dowel') Object.assign(sp, { d: h.d, depth: h.depth, through: h.through });
+  if (h.type === 'lego') Object.assign(sp, lgSpec(h));
+  else if (h.type === 'dowel') Object.assign(sp, { d: h.d, depth: h.depth, through: h.through });
   else if (h.type === 'box') Object.assign(sp, { w: h.w, l: h.l, depth: h.depth, through: h.through, keep: h.keep, side: hwSideVec(h).toArray() });
   else if (h.type === 'shape') Object.assign(sp, { shape: h.shape, size: h.size, sink: h.sink, straight: h.straight, keep: h.keep, lead: HW_DIRS[hwLeadKey(h)], side: hwSideVec(h).toArray() });
   else {
@@ -3290,7 +3445,7 @@ function hwSpec(h) {
 function hwCheckCutout(h) {
   const pv = geo.hardwarePreview(hwSpec(h));
   if (!pv) return null; // the boolean engine is still loading; drawHardware calls again when it is there
-  const s = pv.cut, d = hwDir(h), deep = h.type === 'box' ? h.depth : h.sink, zMin = Math.min(1, deep * 0.3);
+  const s = pv.cut, d = hwDir(h), deep = h.type === 'box' ? h.depth : h.type === 'lego' ? h.len : h.sink, zMin = Math.min(1, deep * 0.3);
   const grow = h.type === 'shape' ? h.gap : 0; // the preview has no gap
   const nt = s.length / 9, A = new THREE.Vector3(), B = new THREE.Vector3(), C = new THREE.Vector3(), p = new THREE.Vector3();
   const areas = new Float64Array(nt);
@@ -3329,6 +3484,7 @@ function hwCheckCutout(h) {
 
 /** Wall left around the hole, and the biggest rod / nut that would fit there. */
 function hwCheck(h) {
+  if (h.type === 'lego') return lgCheck(h);
   if (hwCutout(h)) return hwCheckCutout(h);
   const d = hwDir(h);
   let t0, t1, R;
@@ -3351,11 +3507,11 @@ function hwCheck(h) {
 
 function drawHardware() {
   for (const ch of [...hwGroup.children]) { hwGroup.remove(ch); ch.geometry?.dispose(); ch.material?.dispose(); }
-  if (cutTab === 'hardware' && S.geometry) setSeeThrough(true);
+  if (hwOn() && S.geometry) setSeeThrough(true);
   if (!S.geometry || !Hw.items.length) { viewer.requestRender(); return; }
   if (!geo.manifoldReady()) { geo.getManifold().then(() => hwChanged()); return; }
   const mat = (c, o) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
-  for (const h of Hw.items) {
+  for (const h of hwHere()) {
     const pv = geo.hardwarePreview(hwSpec(h));
     if (!pv) continue;
     const on = h.id === Hw.sel;
@@ -3368,7 +3524,8 @@ function drawHardware() {
       const e = new THREE.LineSegments(new THREE.EdgesGeometry(g, 30), new THREE.LineBasicMaterial({ color, transparent: true, opacity: on ? 0.9 : 0.5, depthTest: false }));
       e.renderOrder = order + 1; hwGroup.add(e);
     };
-    add(pv.cut, on ? 0xff4fd8 : 0xb04a9c, on ? 0.35 : 0.2, 20);
+    if (pv.add) add(pv.add, 0x4da3ff, on ? 0.5 : 0.3, 18);
+    if (pv.cut) add(pv.cut, on ? 0xff4fd8 : 0xb04a9c, on ? 0.35 : 0.2, 20);
     if (pv.plug) add(pv.plug, 0x3ddc84, on ? 0.5 : 0.3, 22);
     const dot = new THREE.Mesh(new THREE.SphereGeometry(Math.max(bodyDims().length() * 0.004, 0.6), 12, 8), mat(on ? 0xffd166 : 0xffffff, 0.95));
     dot.position.copy(h.P); dot.renderOrder = 30; hwGroup.add(dot);
@@ -3382,20 +3539,20 @@ hwPropsLi.className = 'kprops';
 hwPropsLi.appendChild($('hwProps'));
 $('hwList').appendChild(hwPropsLi);
 function renderHwList() {
-  const ul = $('hwList');
+  const ul = $('hwList'), items = hwHere();
   for (const c of [...ul.children]) if (c !== hwPropsLi) c.remove();
   hwPropsLi.hidden = !hwSel();
-  if (!Hw.items.length) {
+  if (!items.length) {
     const li = document.createElement('li'); li.className = 'empty';
-    li.textContent = 'No holes yet. Press a button above, then click the model.';
+    li.textContent = Hw.mode === 'lego' ? 'No Lego yet. Press a button above, then click the model.' : 'No holes yet. Press a button above, then click the model.';
     ul.insertBefore(li, hwPropsLi);
   }
-  const selIdx = Hw.items.findIndex((h) => h.id === Hw.sel);
-  Hw.items.forEach((h, i) => {
+  const selIdx = items.findIndex((h) => h.id === Hw.sel);
+  items.forEach((h, i) => {
     const li = document.createElement('li');
     const on = h.id === Hw.sel;
     li.className = 'krow' + (on ? ' sel' : '');
-    li.innerHTML = `<span class="car">${on ? '▾' : '▸'}</span><span class="nm">${h.type === 'box' && h.w !== h.l ? 'Rectangle' : HW_NAME[h.type]} ${i + 1} <small>${hwTxt(h)}</small></span><span class="sz">${h.type === 'shape' ? f1(h.sink) + ' in' : h.type !== 'nut' ? (h.through ? 'through' : f1(h.depth) + ' deep') : (h.insert === 'side' ? 'side slot' : 'straight')}</span>${h.warn ? `<span class="warn" title="${h.warn}">⚠</span>` : ''}`;
+    li.innerHTML = `<span class="car">${on ? '▾' : '▸'}</span><span class="nm">${h.type === 'lego' ? lgName(h) : h.type === 'box' && h.w !== h.l ? 'Rectangle' : HW_NAME[h.type]} ${i + 1} <small>${hwTxt(h)}</small></span><span class="sz">${h.type === 'lego' ? lgShort(h) : h.type === 'shape' ? f1(h.sink) + ' in' : h.type !== 'nut' ? (h.through ? 'through' : f1(h.depth) + ' deep') : (h.insert === 'side' ? 'side slot' : 'straight')}</span>${h.warn ? `<span class="warn" title="${h.warn}">⚠</span>` : ''}`;
     const x = document.createElement('button');
     x.className = 'x'; x.textContent = '×'; x.title = 'Delete this hole';
     x.addEventListener('click', (e) => { e.stopPropagation(); hwDelete(h); });
@@ -3416,8 +3573,10 @@ function syncHwUI() {
     $('hwBoxRows').hidden = h.type !== 'box';
     $('hwShapeRows').hidden = h.type !== 'shape';
     $('hwKeepRow').hidden = !hwCutout(h);
+    $('lgRows').hidden = h.type !== 'lego';
     if (hwCutout(h)) $('hwKeep').checked = h.keep;
-    if (h.type === 'dowel') {
+    if (h.type === 'lego') lgSync(h, set);
+    else if (h.type === 'dowel') {
       set('hwD', h.d); set('hwDGap', h.gap); set('hwDepth', h.depth);
       $('hwDSel').value = geo.DOWELS.includes(h.d) ? String(h.d) : 'other';
       $('hwThrough').checked = h.through;
@@ -3443,6 +3602,7 @@ function syncHwUI() {
       $('hwSide').innerHTML = opts.map((o) => `<option value="${o.key}">${HW_SIDE[o.key] || o.key}</option>`).join('');
       $('hwSide').value = h.sideKey;
     }
+    for (const o of $('hwDir').options) { o.dataset.in ??= o.textContent; o.textContent = h.way === 'out' && o.value !== 'normal' ? `Sticks out ${LG_OUT[o.value]}` : o.dataset.in; }
     $('hwDir').value = h.dirMode;
     hwEnsure(h);
     for (const ax of ['x', 'y', 'z']) {
@@ -3458,13 +3618,15 @@ function syncHwUI() {
     const tb = hwTiltBasis(h);
     $('hwTPLabel').textContent = `Tilt towards ${jtAxisName(tb.u)} (°)`;
     $('hwTQLabel').textContent = `Tilt towards ${jtAxisName(tb.v)} (°)`;
-    $('hwSpinRows').hidden = h.type === 'dowel';
+    $('hwSpinRows').hidden = h.type === 'dowel' || h.kind === 'pin' || h.kind === 'bar';
     $('hwSpinLabel').textContent = h.type === 'nut' ? 'Nut turned (°)' : 'Turned (°)';
     const off = h.P.distanceTo(h.P0), lean = Math.hypot(h.tp, h.tq);
     $('hwPosSum').textContent = (off < 0.005 ? 'where you clicked' : `${off.toFixed(2)} mm from the click`) + (lean > 0.05 ? ' · tilted' : '') + (h.type !== 'dowel' && Math.abs(h.spin) > 0.05 ? ' · turned' : '');
     $('hwSize').textContent = hwHoleTxt(h);
     const w = $('hwWall');
-    if (!ck && hwCutout(h)) w.textContent = '–';
+    $('hwWallLbl').textContent = 'Thinnest wall around it';
+    if (h.type === 'lego' && lgResult(h, ck, w)) { /* told there */ }
+    else if (!ck && hwCutout(h)) w.textContent = '–';
     else if (!ck || ck.outside) { w.textContent = 'not inside the model: move it'; h.warn = 'This hole isn’t inside the model.'; }
     else {
       const thin = ck.wall < 1.2;
@@ -3485,13 +3647,15 @@ function syncHwUI() {
     $('hwCentre').disabled = !ck || ck.outside;
   }
   $('hwProps').hidden = !h;
+  document.querySelectorAll('[data-lg]').forEach((b) => b.classList.toggle('active', Hw.picking === 'lego' && Hw.next?.kind === b.dataset.lg));
   $('hwAddDowel').classList.toggle('active', Hw.picking === 'dowel');
   $('hwAddNut').classList.toggle('active', Hw.picking === 'nut');
   $('hwAddBox').classList.toggle('active', Hw.picking === 'box');
   $('hwAddShape').classList.toggle('active', Hw.picking === 'shape');
   $('hwMove').classList.toggle('active', Hw.picking === 'move');
-  $('hwCut').disabled = !S.geometry || !Hw.items.length;
-  $('hwCut').textContent = Hw.items.length > 1 ? `Cut the ${Hw.items.length} holes` : 'Cut the hole';
+  const n = hwHere().length;
+  $('hwCut').disabled = !S.geometry || !n;
+  $('hwCut').textContent = Hw.mode === 'lego' ? (n > 1 ? `Make the ${n} Lego connections` : 'Make the Lego connection') : n > 1 ? `Cut the ${n} holes` : 'Cut the hole';
   renderHwList();
 }
 const hwChanged = () => { syncHwUI(); drawHardware(); hwGizSync(); };
@@ -3501,9 +3665,9 @@ function hwEnsure(h) {
   h.tp ??= 0; h.tq ??= 0; h.spin ??= 0;
 }
 
-function hwReset() { Hw.items = []; Hw.sel = null; if (Hw.picking) setHwPick(null); hwChanged(); }
+function hwReset() { Hw.items = []; Hw.sel = null; Lg.done = null; if (Hw.picking) setHwPick(null); hwChanged(); }
 function hwTransform(M) {
-  for (const h of Hw.items) { h.P.applyMatrix4(M); h.P0?.applyMatrix4(M); h.n.transformDirection(M); }
+  for (const h of Hw.items) { h.P.applyMatrix4(M); h.P0?.applyMatrix4(M); h.n.transformDirection(M); h.fix?.d.transformDirection(M); h.fix?.x.transformDirection(M); if (h.auto) lgFit(h); }
   hwChanged();
 }
 function hwDelete(h) { Hw.items = Hw.items.filter((x) => x !== h); if (Hw.sel === h.id) Hw.sel = null; hwChanged(); }
@@ -3513,7 +3677,7 @@ function setHwPick(which) {
   const banner = $('placeBanner');
   if (which) {
     if (banner.dataset.oldH === undefined) banner.dataset.oldH = banner.textContent;
-    banner.textContent = which === 'dowel' ? 'Click the model where the rod goes in · Esc to cancel' : which === 'nut' ? 'Click the model where the bolt goes in · Esc to cancel' : which === 'box' ? 'Click the model where the square hole goes in · Esc to cancel' : which === 'shape' ? `Click the model where ${Hw.next.shape.name} goes in · Esc to cancel` : 'Click the model to move the hole there · Esc to cancel';
+    banner.textContent = which === 'lego' ? `Click the model where the ${lgName(Hw.next).toLowerCase()} ${Hw.next.kind === 'stud' && Hw.next.way === 'in' ? 'go' : 'goes'} · Esc to cancel` : which === 'dowel' ? 'Click the model where the rod goes in · Esc to cancel' : which === 'nut' ? 'Click the model where the bolt goes in · Esc to cancel' : which === 'box' ? 'Click the model where the square hole goes in · Esc to cancel' : which === 'shape' ? `Click the model where ${Hw.next.shape.name} goes in · Esc to cancel` : 'Click the model to move the hole there · Esc to cancel';
   } else if (banner.dataset.oldH !== undefined) { banner.textContent = banner.dataset.oldH; delete banner.dataset.oldH; }
   banner.hidden = !which;
   viewer.el.main.style.cursor = which ? 'crosshair' : '';
@@ -3540,7 +3704,7 @@ function pickHwAt(e) {
   const which = Hw.picking;
   if (which === 'move') {
     const h = hwSel();
-    if (h) { h.P = hit.point.clone(); h.P0 = h.P.clone(); h.n = n; h.part = part; if (h.dirMode !== 'normal') h.dirMode = nearestAxis(n); h.tp = 0; h.tq = 0; h.sideKey = null; }
+    if (h) { h.P = hit.point.clone(); h.P0 = h.P.clone(); h.n = n; h.part = part; if (h.dirMode !== 'normal') h.dirMode = nearestAxis(n); h.tp = 0; h.tq = 0; h.sideKey = null; if (h.type === 'lego') lgPlace(h, false); }
     setHwPick(null); hwChanged();
     return;
   }
@@ -3552,6 +3716,7 @@ function pickHwAt(e) {
     const d = hwDir(h), far = castFrom(h.P.clone().addScaledVector(d, 0.01), d);
     h.sink = like ? like.sink : Math.max(0.5, Math.round(Math.min(geo.shapeHeight({ size: h.size, lead: HW_DIRS[hwLeadKey(h)] }), far?.inside ? far.dist / 2 : Infinity) * 10) / 10);
   }
+  if (which === 'lego') { Object.assign(h, structuredClone(Hw.next)); lgPlace(h, true); }
   Hw.items.push(h);
   Hw.sel = h.id;
   setHwPick(null);
@@ -3559,14 +3724,16 @@ function pickHwAt(e) {
   hwChanged();
   const ck = hwCheck(h);
   if (!ck) return;
+  if (h.type === 'lego') { const say = lgAdvice(h, ck); if (say) toast(say, true, 9000); return; }
   if (ck.outside) toast('That spot doesn’t lead into the model in this direction. Pick another direction, or click somewhere else.', true, 6000);
   else if (ck.wall < 1.2 && ck.fit != null) toast(`Only ${f1(Math.max(ck.wall, 0))} mm of wall is left around it here. ${h.type === 'dowel' ? `A ${ck.fit} mm rod would fit.` : `An ${ck.fit} nut would fit.`} Press “Centre it” to move it into the middle, or use the smaller size.`, true, 8000);
 }
 
 /** Move the hole sideways to the middle of that bit of the model (where it is a few mm in). */
 function hwCentre(h) {
+  if (h.cover === 'base') { h.auto = true; lgFit(h); hwChanged(); return; }
   const d = hwDir(h);
-  const depth = h.type === 'dowel' ? Math.min(h.through ? 10 : h.depth / 2, 10) : h.type === 'box' ? Math.min(h.through ? 10 : h.depth / 2, 10) : h.type === 'shape' ? Math.min(h.sink / 2, 10) : h.nutDepth + hwNut(h).m / 2;
+  const depth = h.type === 'dowel' ? Math.min(h.through ? 10 : h.depth / 2, 10) : h.type === 'box' ? Math.min(h.through ? 10 : h.depth / 2, 10) : h.type === 'lego' ? (h.way === 'in' && h.kind !== 'stud' ? Math.min(h.len / 2, 10) : 1) : h.type === 'shape' ? Math.min(h.sink / 2, 10) : h.nutDepth + hwNut(h).m / 2;
   let c = h.P.clone().addScaledVector(d, Math.max(depth, 1));
   for (let it = 0; it < 8; it++) {
     const r = roomAround(c, d, 24);
@@ -3609,10 +3776,10 @@ async function hwLoadShape(files) {
     try { shape = await geo.shapeFromSoup(soup); } catch (e1) { // open or untidy mesh: mend it, then as a last resort rebuild it
       busy(`Repairing ${file.name}…`);
       await paint();
-      const { geometry } = repair.repairGeometry(geo.geometryFromSoup(soup.slice()));
+      const { geometry } = await heavy.repairGeometry(geo.geometryFromSoup(soup.slice()));
       note = ' It had holes or loose edges, so it was repaired first: check the pink shape.';
       try { shape = await geo.shapeFromSoup(geo.soupFromGeometry(geometry)); } catch (e2) {
-        try { shape = await geo.shapeFromSoup(geo.soupFromGeometry(await repair.rebuildSolid(geometry))); } catch (e3) {
+        try { shape = await geo.shapeFromSoup(geo.soupFromGeometry(await heavy.rebuildSolid(geometry))); } catch (e3) {
           console.error(e1, e2, e3);
           throw new Error(`${file.name} isn’t a closed solid and couldn’t be repaired, so it can’t be used to cut. Open it as a model, press Repair model, export it and pick that file.`);
         }
@@ -3639,6 +3806,7 @@ function hwSet(props) {
   const h = hwSel();
   if (!h) return;
   Object.assign(h, props);
+  if (h.type === 'lego') Object.assign(lgMem(h), props);
   for (const k of Object.keys(props)) if (k in Hw[h.type]) Hw[h.type][k] = props[k];
   hwChanged();
 }
@@ -3678,7 +3846,8 @@ function hwMoveTo(ax, v) {
   hwEnsure(h);
   if (ax === 'spin') h.spin = Math.round((((v + 180) % 360 + 360) % 360 - 180) * 100) / 100;
   else if (ax === 'tp' || ax === 'tq') h[ax] = Math.round(Math.min(80, Math.max(-80, v)) * 100) / 100;
-  else h.P[ax] = Math.round(v * 100) / 100;
+  else { h.P[ax] = Math.round(v * 100) / 100; if (h.auto && Math.abs(hwDir(h)[ax]) < 0.9) h.auto = false; }
+  if (ax === 'spin') h.auto = false;
   hwChanged();
 }
 for (const [ax, key] of [['TP', 'tp'], ['TQ', 'tq'], ['Spin', 'spin'], ['Px', 'x'], ['Py', 'y'], ['Pz', 'z']]) {
@@ -3731,6 +3900,7 @@ hwGiz.tc.addEventListener('objectChange', () => {
   if (!h) return;
   hwEnsure(h);
   const o = hwGiz.obj;
+  h.auto = false;
   if (hwGiz.tc.mode === 'translate') h.P.set(...['x', 'y', 'z'].map((a) => Math.round(o.position[a] * 100) / 100));
   else {
     o.updateMatrix();
@@ -3751,7 +3921,7 @@ hwGiz.tc.addEventListener('objectChange', () => {
 /** Put the handles on the selected hole (or hide them). */
 function hwGizSync() {
   const h = hwSel(), tc = hwGiz.tc;
-  const on = !!h && cutTab === 'hardware' && hwGiz.mode !== 'off' && !Hw.picking && !!S.geometry;
+  const on = !!h && hwOn() && hwGiz.mode !== 'off' && !Hw.picking && !!S.geometry;
   if (!on) { if (tc.object) tc.detach(); hwGiz.helper.visible = false; viewer.requestRender(); return; }
   tc.setMode(hwGiz.mode);
   tc.setSpace(hwGiz.mode === 'rotate' ? 'local' : 'world');
@@ -3779,21 +3949,23 @@ $('hwFit').addEventListener('click', (e) => {
 $('hwUndo').addEventListener('click', () => undo());
 
 async function cutHardwareHoles() {
-  if (!S.geometry || !Hw.items.length) return;
+  const items = hwHere(), isLego = Hw.mode === 'lego';
+  if (!S.geometry || !items.length) return;
   if (bodyDims().length() < 15) { toast('This model is only a few millimetres across. Set its real size first (Size boxes at the top): the sizes here are real millimetres.', true, 8000); return; }
-  const bad = Hw.items.filter((h) => { const ck = hwCheck(h); return !ck || ck.outside || (ck.wall <= 0 && h.type !== 'shape'); }); // a stand is often wider than the foot it goes in
+  const bad = items.filter((h) => { const ck = hwCheck(h); return !ck || ck.outside || (ck.wall <= 0 && h.type !== 'shape' && h.kind !== 'block'); }); // a stand is often wider than the foot it goes in
   if (bad.length) {
-    const go = await askUser(`${bad.length === 1 ? 'One hole breaks' : bad.length + ' holes break'} out through the side of the model, or ${bad.length === 1 ? 'isn’t' : 'aren’t'} inside it (marked ⚠). Cut anyway?`, 'Cut anyway', 'Cancel');
+    const go = await askUser(`${bad.length === 1 ? (isLego ? 'One of these breaks' : 'One hole breaks') : bad.length + (isLego ? ' of these break' : ' holes break')} out through the side of the model, or ${bad.length === 1 ? 'isn’t' : 'aren’t'} inside it (marked ⚠). Cut anyway?`, 'Cut anyway', 'Cancel');
     if (!go) return;
   }
   const parts = geo.partSoups(S.geometry);
   let names = visNames();
-  busy('Cutting the holes…');
+  busy(isLego ? 'Making the Lego connections…' : 'Cutting the holes…');
   await paint();
   try {
-    const snap = snapshot();
-    const specs = Hw.items.map(hwSpec);
-    const res = await geo.cutHardware(parts, specs, async (m) => { busy(m); await paint(); });
+    const snap = { ...snapshot(), holes: Hw.items.map(hwCopy) };
+    const before = isLego ? lgBefore(items) : null;
+    const specs = items.map(hwSpec);
+    const res = await heavy.cutHardware(parts, specs, async (m) => { busy(m); await paint(); });
     if (!S.partNames && parts.length === 1) names = [(S.name || 'model').replace(/\.[^.]+$/, '')];
     const taken = new Set([...names, ...S.hidden.map((h) => h.name)]);
     const plugNames = res.plugs.map((p) => { const base = specs[p.item].type === 'nut' ? 'slot_piece_' : 'cut_piece_'; let i = 1; while (taken.has(base + String(i).padStart(2, '0'))) i++; const nm = base + String(i).padStart(2, '0'); taken.add(nm); return nm; });
@@ -3801,18 +3973,342 @@ async function cutHardwareHoles() {
     pushUndo(snap);
     busy('Building the model…');
     await paint();
-    rebuildFromParts([...res.parts, ...res.plugs.map((p) => p.soup)], [...names, ...plugNames]);
-    const what = [['dowel', 'dowel hole'], ['nut', 'nut pocket'], ['box', 'square hole'], ['shape', 'shape cut-out']]
+    await rebuildFromParts([...res.parts, ...res.plugs.map((p) => p.soup)], [...names, ...plugNames]);
+    const what = [['dowel', 'dowel hole'], ['nut', 'nut pocket'], ['box', 'square hole'], ['shape', 'shape cut-out'], ['lego', 'Lego connection']]
       .map(([t, nm]) => { const n = specs.filter((s) => s.type === t).length; return n ? `${n} ${nm}${n === 1 ? '' : 's'}` : ''; }).filter(Boolean).join(', ').replace(/, ([^,]*)$/, ' and $1');
-    Hw.items = []; Hw.sel = null;
+    if (before) Lg.done = { ...before, geometry: S.geometry };
+    Hw.items = Hw.items.filter((h) => !items.includes(h)); Hw.sel = null;
     hwChanged();
-    toast(`Cut ${what}.${slots.length ? ` The slot piece${slots.length === 1 ? ' is' : 's are'} now ${slots.length === 1 ? 'a part' : 'parts'} of ${slots.length === 1 ? 'its' : 'their'} own (${slots.join(', ')}): slide the nut in, then the piece, and glue it.` : ''}${kept.length ? ` Kept what came out as ${kept.join(', ')}.` : ''}${res.notes.length ? '\n⚠ ' + res.notes.join('\n⚠ ') : ''}`, res.notes.length > 0, 12000);
+    toast(`${isLego ? 'Made' : 'Cut'} ${what}.${isLego ? ' If you resize the model now, the Lego is made again at its real size.' : ''}${slots.length ? ` The slot piece${slots.length === 1 ? ' is' : 's are'} now ${slots.length === 1 ? 'a part' : 'parts'} of ${slots.length === 1 ? 'its' : 'their'} own (${slots.join(', ')}): slide the nut in, then the piece, and glue it.` : ''}${kept.length ? ` Kept what came out as ${kept.join(', ')}.` : ''}${res.notes.length ? '\n⚠ ' + res.notes.join('\n⚠ ') : ''}`, res.notes.length > 0, 12000);
   } catch (e) {
     console.error(e);
-    toast('Cutting the holes failed: ' + (e.message || e), true, 10000);
+    toast((isLego ? 'Making the Lego connections failed: ' : 'Cutting the holes failed: ') + (e.message || e), true, 10000);
   } finally { busy(false); }
 }
 $('hwCut').addEventListener('click', cutHardwareHoles);
+
+// ------------------------------------------------------------------ Lego: holes, sockets, axles, pins and studs at the real bricks' size
+// The items live in the same list as the dowels and nuts (type 'lego'), so moving, turning and the handles are shared.
+// Lg.done remembers the model as it was before its Lego was cut, so a resize can cut the Lego again at its real size.
+const Lg = { sys: 'lego', way: 'in', mem: {}, done: null };
+const LG_NAME = {
+  in: { axle: 'Axle hole', pin: 'Pin hole', bar: 'Bar hole', stud: 'Stud sockets', block: 'Brick pocket' },
+  out: { axle: 'Axle', pin: 'Pin', bar: 'Bar', stud: 'Studs', block: 'Plate' },
+};
+const LG_ADD = {
+  in: {
+    axle: ['+ Axle hole (cross)', 'A cross-shaped hole for a Technic axle. It can’t turn, and it slides: the best one for resin.'],
+    pin: ['+ Pin hole (round)', 'A round hole for a Technic pin. Your real Lego pin clicks into it.'],
+    bar: ['+ Bar hole', 'A hole for the thin round bars that minifigures hold (3.2 mm). Tick “all the way through” for a hand holding a bar.'],
+    stud: ['+ Stand on studs', 'Turns the bottom of the feet into Lego, so the model stands straight on a baseplate'],
+    block: ['+ Brick, plate or beam', 'A pocket the size of a whole Lego piece, for a hand or a back to hold'],
+  },
+  out: {
+    axle: ['+ Axle (cross)', 'A printed cross axle on the model that slides into a Technic axle hole'],
+    pin: ['+ Pin (round)', 'A printed round pin on the model that goes into a Technic beam'],
+    bar: ['+ Bar', 'A printed 3.2 mm bar on the model, for Lego clips and hands'],
+    stud: ['+ Studs on top', 'Studs on the model, so Lego bricks press onto it'],
+    block: ['+ Plate under it', 'A Lego plate or brick joined to the model, open underneath, that presses onto studs. Good for small feet.'],
+  },
+};
+const LG_OUT = { '+z': 'at the bottom', '-z': 'at the top', '+x': 'to the left', '-x': 'to the right', '+y': 'at the front', '-y': 'at the back' };
+const lgSysOf = (h) => lego.SYSTEMS[h.sys];
+const lgRod = (h) => h.kind === 'axle' || h.kind === 'pin' || h.kind === 'bar';
+const lgBlockName = { plate: 'Plate', brick: 'Brick', beam: 'Beam' };
+const lgName = (h) => (h.sys === 'duplo' ? 'Duplo ' : '') + (h.kind === 'block' ? (h.way === 'in' ? `${lgBlockName[h.block]} pocket` : lgBlockName[h.block]) : LG_NAME[h.way][h.kind]);
+const lgGridTxt = (h) => (h.kind === 'block' && h.block === 'beam' ? `${h.nx} long` : `${h.nx} × ${h.ny}`);
+const lgTxt = (h) => (lgRod(h) ? (h.way === 'out' && h.click ? 'click, FDM' : '') : h.cover === 'base' && h.way === 'in' && h.kind === 'stud' ? 'whole base' : lgGridTxt(h));
+const lgShort = (h) => (lgRod(h) ? (h.way === 'in' ? (h.through ? 'through' : f1(h.len) + ' deep') : f1(h.len) + ' long') : h.kind === 'stud' && h.cover === 'base' ? `${lgStuds(h).whole} studs` : '');
+const lgIsBase = (h) => h.type === 'lego' && h.kind === 'stud' && h.way === 'in' && h.cover === 'base';
+/** What was last used for this kind of piece, so the next one starts the same. */
+const lgMem = (h) => (Lg.mem[`${h.sys}-${h.way}-${h.kind}`] ??= {});
+function lgHoleTxt(h) {
+  const S1 = lgSysOf(h), s = h.way === 'in' ? 1 : -1, w = (v) => f1(v + 2 * s * h.gap);
+  if (h.kind === 'axle') return `cross ${w(lego.AXLE.d)} mm across, arms ${w(lego.AXLE.t)} mm`;
+  if (lgRod(h)) return `⌀${w(h.kind === 'bar' ? lego.BAR : lego.PIN.d)} mm`;
+  if (h.kind === 'stud') return h.way === 'in' ? `sockets ⌀${w(S1.d)} mm, ${S1.pitch} mm apart` : `studs ⌀${w(S1.d)} mm, ${S1.pitch} mm apart`;
+  const g = h.way === 'in' ? h.gap : 0;
+  return `${f1(h.nx * S1.pitch - S1.clr + 2 * g)} × ${f1(h.ny * S1.pitch - S1.clr + 2 * g)} × ${f1(lego.blockHeight(h) + (h.pose === 'end' ? 2 * g : 0))} mm`;
+}
+
+/** Everything lego.legoSolids needs beyond the place and direction. */
+function lgSpec(h) {
+  const { kind, way, sys, len, through, base, click, cover, nx, ny, style, flat, block, pose } = h;
+  const sp = { kind, way, sys, len, through, base, click, cover, nx, ny, style, flat, block, pose, side: hwSideVec(h).toArray() };
+  if (lgIsBase(h)) sp.studs = lgStuds(h).studs;
+  if (way === 'out' && S.mesh) { // how far it is rooted in the model: 3 mm, less where the model is thin
+    const d = hwDir(h), r = castFrom(h.P.clone().addScaledVector(d, 0.01), d);
+    sp.root = r?.inside ? Math.max(0.5, Math.min(3, r.dist * 0.6)) : 3;
+  }
+  return sp;
+}
+
+/** Is p inside the model? Models are often many shells pushed into each other, so count the ways out against the ways in. */
+const lgRay = new THREE.Raycaster();
+function lgInside(p, d) {
+  const r = castFrom(p, d);
+  if (!r || r.inside) return !!r;
+  lgRay.set(p, d);
+  let n = 0;
+  for (const hit of lgRay.intersectObject(S.mesh, false)) n += hit.face.normal.dot(d) > 0 ? 1 : -1;
+  return n > 0;
+}
+/** Is the point at (x, y) across and z along the hole's own directions inside the model? */
+function lgProbe(h) {
+  const d = hwDir(h), x = hwSideVec(h), y = new THREE.Vector3().crossVectors(d, x), p = new THREE.Vector3();
+  return (u, v, z) => lgInside(p.copy(h.P).addScaledVector(x, u).addScaledVector(y, v).addScaledVector(d, z), d);
+}
+/** The box (across, in the hole's own directions) around the part of the model at the height the studs reach, and its lowest point. */
+function lgFootprint(h, up = lgSysOf(h).h + 0.5) {
+  const d = hwDir(h), x = hwSideVec(h), y = new THREE.Vector3().crossVectors(d, x), a = S.geometry.attributes.position.array;
+  const pd = h.P.dot(d), px = h.P.dot(x), py = h.P.dot(y), b = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity, low: Infinity };
+  for (let i = 0; i < a.length; i += 3) {
+    const z = a[i] * d.x + a[i + 1] * d.y + a[i + 2] * d.z - pd;
+    if (z < b.low) b.low = z;
+    if (z > up) continue;
+    const u = a[i] * x.x + a[i + 1] * x.y + a[i + 2] * x.z - px, v = a[i] * y.x + a[i + 1] * y.y + a[i + 2] * y.z - py;
+    if (u < b.x0) b.x0 = u; if (u > b.x1) b.x1 = u; if (v < b.y0) b.y0 = v; if (v > b.y1) b.y1 = v;
+  }
+  return b;
+}
+/** The studs of the floor that meet the model: { studs: [[x, y]], whole (fully inside), part (only partly) }. */
+function lgStuds(h) {
+  const S1 = lgSysOf(h), base = lgIsBase(h);
+  if (!S.mesh) return { studs: [], whole: 0, part: 0 };
+  const d = hwDir(h), x = hwSideVec(h);
+  const key = [S.geometry.uuid, ...h.P.toArray(), ...d.toArray(), ...x.toArray(), ...bodyBox().max.toArray(), h.sys, h.gap, base, h.nx, h.ny].join();
+  if (h.memo?.key === key) return h.memo.v;
+  let grid;
+  if (base) {
+    const f = lgFootprint(h), p = S1.pitch, R = S1.d / 2 + 1;
+    grid = [];
+    if (f.x1 >= f.x0) {
+      const i0 = Math.ceil((f.x0 - R) / p), i1 = Math.floor((f.x1 + R) / p), j0 = Math.ceil((f.y0 - R) / p), j1 = Math.floor((f.y1 + R) / p);
+      if ((i1 - i0 + 1) * (j1 - j0 + 1) <= 6000) for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) grid.push([i * p, j * p]);
+    }
+  } else grid = lego.studGrid(h.sys, h.nx, h.ny);
+  const at = lgProbe(h), r = S1.d / 2 + h.gap, zs = [0.15, S1.h * 0.55, S1.h];
+  const v = { studs: [], whole: 0, part: 0 };
+  for (const [u, w] of grid) {
+    let ins = 0, tot = 0;
+    for (const [k, n] of [[0, 1], [0.6, 6], [1, 16]]) for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2, U = u + Math.cos(a) * r * k, V = w + Math.sin(a) * r * k;
+      for (const z of zs) { tot++; if (at(U, V, z)) ins++; }
+    }
+    if (!ins) continue;
+    v.studs.push([u, w]);
+    if (ins === tot) v.whole++; else v.part++;
+  }
+  h.memo = { key, v };
+  return v;
+}
+/** Slide the grid of studs (by less than one stud) to where the most whole studs fit under the model. */
+function lgFit(h) {
+  if (!lgIsBase(h) || !S.mesh) return;
+  const S1 = lgSysOf(h), n = 8, st = S1.pitch / n, f = lgFootprint(h);
+  const W = Math.ceil((f.x1 - f.x0) / st) + 1, H = Math.ceil((f.y1 - f.y0) / st) + 1;
+  if (!(W > 1 && H > 1) || W * H > 90000) return;
+  const at = lgProbe(h), ok = new Uint8Array(W * H);
+  for (let i = 0; i < W; i++) for (let j = 0; j < H; j++) ok[i * H + j] = at(f.x0 + i * st, f.y0 + j * st, 0.15) && at(f.x0 + i * st, f.y0 + j * st, S1.h * 0.8) ? 1 : 0;
+  const ring = Array.from({ length: 12 }, (_, i) => [Math.cos(i * Math.PI / 6), Math.sin(i * Math.PI / 6)].map((c) => (c * (S1.d / 2 + 0.4)) / st));
+  const has = (i, j) => { i = Math.round(i); j = Math.round(j); return i >= 0 && j >= 0 && i < W && j < H && ok[i * H + j]; };
+  let best = -1, bo = null;
+  for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) {
+    let score = 0;
+    for (let i = a; i < W; i += n) for (let j = b; j < H; j += n) if (has(i, j)) { const k = ring.filter(([u, v]) => has(i + u, j + v)).length; score += k === 12 ? 100 : k / 12; }
+    if (score > best) { best = score; bo = [a, b]; }
+  }
+  const x = hwSideVec(h), y = new THREE.Vector3().crossVectors(hwDir(h), x);
+  const mid = (lo, hi, o) => lo + o * st + Math.round(((hi - lo) / 2 - o * st) / S1.pitch) * S1.pitch; // hold the grid by a stud near the middle
+  h.P.addScaledVector(x, mid(f.x0, f.x1, bo[0])).addScaledVector(y, mid(f.y0, f.y1, bo[1]));
+  h.P0 = h.P.clone();
+}
+/** Once clicked: a base goes to the model's lowest point, studs line up, and a plate reaches into the model a little by itself. */
+function lgPlace(h, fresh) {
+  if (h.kind !== 'stud' && !(h.kind === 'block' && h.way === 'out')) return;
+  if (h.kind === 'stud' && h.way === 'out') return;
+  // clicked near the bottom: it is for standing on, so it goes straight up into the model from its lowest point
+  const bb = bodyBox(), atBottom = h.P.z - bb.min.z < Math.max(12, (bb.max.z - bb.min.z) * 0.15);
+  if (atBottom) h.dirMode = '+z';
+  const low = lgFootprint(h).low;
+  if (fresh && h.kind === 'stud' && !lgMem(h).cover) h.cover = atBottom ? 'base' : 'set';
+  if (atBottom || lgIsBase(h)) h.P.addScaledVector(hwDir(h), low);
+  h.P0 = h.P.clone();
+  if (lgIsBase(h)) { h.auto = true; lgFit(h); }
+  if (h.kind === 'block' && atBottom) lgSink(h);
+}
+/** Feet are often pointed or uneven: move a plate up into them until enough of it is joined, at most until the lowest tip reaches the plate's underside. */
+function lgSink(h) {
+  const d = hwDir(h), from = h.P.clone(), max = lego.blockHeight(h) - 0.6;
+  for (let i = 0; i <= 10; i++) {
+    h.P.copy(from).addScaledVector(d, (max * i) / 10);
+    if ((lgCheck(h).area || 0) >= 25) break;
+  }
+  h.P0 = h.P.clone();
+}
+
+/** Wall left around it, or how many studs fit; outside = it doesn't touch the model. */
+function lgCheck(h) {
+  if (h.kind === 'stud' || (h.kind === 'block' && h.way === 'out')) {
+    if (h.way === 'in') { const s = lgStuds(h); return { ...s, wall: 9, outside: !s.studs.length }; }
+    // how much of it is really joined: points spread over it, just inside the model
+    const at = lgProbe(h), p = lgSysOf(h).pitch, n = Math.max(24, Math.min(80, Math.round(Math.max(h.nx, h.ny) * p))), X = (h.nx * p) / n, Y = (h.ny * p) / n;
+    let hits = 0;
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (at((i + 0.5 - n / 2) * X, (j + 0.5 - n / 2) * Y, 0.5)) hits++;
+    return { area: hits * X * Y, wall: 9, outside: !hits };
+  }
+  const d = hwDir(h);
+  if (h.way === 'out') { return { wall: 9, joined: true, outside: !lgInside(h.P.clone().addScaledVector(d, 0.3), d) }; }
+  if (h.kind === 'block') return hwCheckCutout(h);
+  const R = lego.legoHoleR(h), t1 = h.through ? reachOf(h.P) : h.len - h.base, steps = Math.min(40, Math.max(3, Math.ceil(t1 / 1.5)));
+  let room = Infinity, seen = false, last = false;
+  for (let i = 0; i <= steps; i++) {
+    const r = roomAround(h.P.clone().addScaledVector(d, 0.5 + ((t1 - 0.5) * i) / steps), d);
+    last = !!r;
+    if (r) { seen = true; room = Math.min(room, r.min); }
+  }
+  if (!seen) return { wall: null, outside: true };
+  const sleeve = h.base > 0 && !h.through ? lego.sleeveR(h) - R : -Infinity; // the sleeve goes down the whole hole, so its own wall counts
+  return { wall: Math.max(room - R, sleeve), outFar: !h.through && !last && !(h.base > 0) };
+}
+/** Fills in the result line for a Lego item; false = the usual wall text will do. */
+function lgResult(h, ck, w) {
+  if (ck && !ck.outside && ck.whole === undefined && ck.area === undefined && !ck.joined) return false;
+  $('hwWallLbl').textContent = h.kind === 'stud' && h.way === 'in' ? 'Studs that hold it' : 'Joined to the model';
+  if (!ck) { w.textContent = '–'; return true; }
+  if (ck.outside) { w.textContent = 'doesn’t touch the model: move it'; h.warn = 'This isn’t touching the model.'; return true; }
+  if (ck.joined) { w.textContent = 'yes'; return true; }
+  if (ck.area !== undefined) {
+    w.textContent = `over ${Math.round(ck.area) || 'less than 1'} mm²`;
+    if (ck.area < 20) h.warn = 'Only a small spot is joined to the model. Move it further in, or use a thicker brick.';
+  } else {
+    w.textContent = `${ck.whole} whole${ck.part ? `, ${ck.part} at the edge` : ''}`;
+    if (!ck.whole) h.warn = 'Not one whole stud fits under the model here.';
+  }
+  return true;
+}
+/** What to say right after placing one, when something isn't right. */
+function lgAdvice(h, ck) {
+  if (ck.outside) return h.kind === 'stud' && h.way === 'in' ? 'The bottom of the model hardly touches the floor here. Move it a little into the model (Z slider): “cut the model flat here” then makes the feet level.' : 'That spot doesn’t lead into the model in this direction. Pick another direction, or click somewhere else.';
+  if (h.kind === 'stud' && h.way === 'in' && !ck.whole) return `Not one whole ${lgSysOf(h).name} stud fits under the model. Move it a little into the model (Z slider), make the model bigger, or use “Model goes into Lego” and “Plate under it” instead.`;
+  if (ck.area < 20) return `Only about ${Math.max(1, Math.round(ck.area))} mm² of it is joined to the model, which breaks easily. Move it further into the model, or pick a Brick instead of a Plate: it is thicker and holds pointed feet better.`;
+  if (lgRod(h) && h.way === 'in' && ck.wall < 1.2) return `Only ${f1(Math.max(ck.wall, 0))} mm of wall is left around it here. Press “Centre it”, or give it a sleeve: that builds a round tube around the hole.`;
+  return '';
+}
+
+function lgSync(h, set) {
+  const rod = lgRod(h), inn = h.way === 'in', stud = h.kind === 'stud', block = h.kind === 'block', base = lgIsBase(h);
+  const show = (id, on) => { $(id).hidden = !on; };
+  show('lgCoverRow', stud && inn); show('lgBlockRow', block); show('lgPoseLbl', block && inn);
+  show('lgSizeRow', !rod && !base); show('lgNyLbl', !(block && h.block === 'beam'));
+  show('lgStyleRow', (stud && inn && !base) || (block && !inn));
+  show('lgClickRow', h.kind === 'pin'); show('lgFdm', h.kind === 'pin' && !inn && h.click);
+  show('lgLenLbl', rod || (block && inn)); show('lgBaseRow', rod || (stud && !inn));
+  show('lgThroughLbl', inn && !stud); show('lgFlatLbl', stud); show('lgBaseFit', block && !inn);
+  for (const o of $('lgBlock').options) o.hidden = o.disabled = o.value === 'beam' && (h.sys === 'duplo' || !inn);
+  $('lgCover').value = h.cover; $('lgBlock').value = h.block; $('lgPose').value = h.pose; $('lgStyle').value = h.style; $('lgClick').value = h.click ? '1' : '0';
+  $('lgClick').options[0].textContent = inn ? 'Smooth hole, the pin only slides in' : 'Smooth pin, slides in (resin or FDM)';
+  $('lgClick').options[1].textContent = inn ? 'With a groove, so your Lego pin clicks' : 'Click pin (FDM printer only)';
+  $('lgLenLbl').firstElementChild.textContent = inn ? 'How deep (mm)' : 'How long (mm)';
+  $('lgLen').disabled = (inn && h.through) || (h.kind === 'pin' && h.click);
+  $('lgBaseLbl').firstElementChild.textContent = stud ? 'Flat platform under the studs (mm)' : inn ? 'Sleeve around the hole, sticks out (mm)' : 'Collar it stands on (mm)';
+  $('lgBaseLbl').title = stud ? 'Lifts the studs on a flat plate, for a model that isn’t flat there' : inn ? '0 = just a hole. More builds a round tube around the hole, for an arm that is too thin for the hole alone.' : 'A round collar so the Lego piece sits square against the model';
+  $('lgThrough').checked = h.through; $('lgFlat').checked = h.flat;
+  set('lgNx', h.nx); set('lgNy', h.ny); set('lgLen', h.len); set('lgGap', h.gap); set('lgBase', h.base);
+}
+function lgIntroSync() {
+  for (const [id, v] of [['lgSys', Lg.sys], ['lgWay', Lg.way]]) $(id).querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
+  document.querySelectorAll('[data-lg]').forEach((b) => {
+    const k = b.dataset.lg, [t, tip] = LG_ADD[Lg.way][k], no = Lg.sys === 'duplo' && lgRod({ kind: k });
+    b.textContent = k === 'block' && Lg.sys === 'duplo' && Lg.way === 'in' ? '+ Brick or plate' : t; b.title = no ? 'Duplo has no Technic holes: pick Lego for this one' : tip; b.disabled = no;
+  });
+}
+for (const [id, k] of [['lgSys', 'sys'], ['lgWay', 'way']]) $(id).querySelectorAll('button').forEach((b) => b.addEventListener('click', () => { Lg[k] = b.dataset.v; if (Hw.picking === 'lego') setHwPick(null); lgIntroSync(); }));
+document.querySelectorAll('[data-lg]').forEach((b) => b.addEventListener('click', () => {
+  if (!S.geometry) return;
+  const kind = b.dataset.lg, { sys, way } = Lg;
+  if (Hw.picking === 'lego' && Hw.next?.kind === kind) { setHwPick(null); return; }
+  const block = way === 'in' && sys === 'lego' ? 'beam' : 'plate', beam = kind === 'block' && block === 'beam';
+  Hw.next = {
+    kind, way, sys, gap: lego.legoGap(kind, way), len: lego.legoLen(kind, way, block, sys), through: false, base: way === 'out' && lgRod({ kind }) ? 1 : 0,
+    click: kind === 'pin' && way === 'in', cover: 'set', nx: beam ? 5 : 2, ny: beam ? 1 : 2, style: 'sockets', flat: kind === 'stud' && way === 'in', block, pose: 'flat',
+    ...lgMem({ kind, way, sys }),
+  };
+  setHwPick('lego');
+}));
+lgIntroSync();
+const lgNum = (id, prop, lo, hi, whole) => $(id).addEventListener('input', (e) => {
+  const v = parseFloat(e.target.value);
+  if (Number.isFinite(v)) hwSet({ [prop]: Math.min(Math.max(whole ? Math.round(v) : v, lo), hi) });
+});
+lgNum('lgNx', 'nx', 1, 60, true); lgNum('lgNy', 'ny', 1, 60, true); lgNum('lgLen', 'len', 0.5, 500); lgNum('lgGap', 'gap', 0, 1); lgNum('lgBase', 'base', 0, 60);
+$('lgCover').addEventListener('change', (e) => { hwSet({ cover: e.target.value }); const h = hwSel(); if (h && lgIsBase(h)) { h.auto = true; h.P.addScaledVector(hwDir(h), lgFootprint(h).low); lgFit(h); hwChanged(); } });
+$('lgStyle').addEventListener('change', (e) => hwSet({ style: e.target.value }));
+$('lgBlock').addEventListener('change', (e) => { const h = hwSel(), block = e.target.value; if (h) hwSet({ block, len: lego.legoLen('block', h.way, block, h.sys), ...(block === 'beam' ? { ny: 1 } : {}) }); if (h?.way === 'out' && h.dirMode === '+z' && h.P.z - bodyBox().min.z < 12) { h.P.z += lgFootprint(h).low; lgSink(h); hwChanged(); } });
+$('lgPose').addEventListener('change', (e) => hwSet({ pose: e.target.value }));
+$('lgClick').addEventListener('change', (e) => { const h = hwSel(), click = e.target.value === '1'; if (h) hwSet({ click, ...(click ? { len: h.way === 'in' ? 8.2 : 7.9 } : {}) }); });
+$('lgThrough').addEventListener('change', (e) => hwSet({ through: e.target.checked }));
+$('lgFlat').addEventListener('change', (e) => hwSet({ flat: e.target.checked }));
+$('lgBaseFit').addEventListener('click', () => {
+  const h = hwSel();
+  if (!h) return;
+  const low = lgFootprint(h).low, d = hwDir(h);
+  h.P.addScaledVector(d, low); // from the lowest point again
+  const f = lgFootprint(h, 5), S1 = lgSysOf(h), x = hwSideVec(h), y = new THREE.Vector3().crossVectors(hwDir(h), x);
+  if (!(f.x1 > f.x0)) return;
+  h.P.addScaledVector(x, (f.x0 + f.x1) / 2).addScaledVector(y, (f.y0 + f.y1) / 2); h.P0 = h.P.clone();
+  const n = (w) => Math.min(60, Math.max(1, Math.ceil((w - 0.5) / S1.pitch)));
+  h.nx = n(f.x1 - f.x0); h.ny = n(f.y1 - f.y0);
+  lgSink(h);
+  hwChanged();
+});
+
+/** A copy of a hole that no later change touches. */
+const hwCopy = (h) => ({ ...h, P: h.P.clone(), P0: h.P0?.clone(), n: h.n.clone(), size: h.size?.slice(), fix: h.fix && { d: h.fix.d.clone(), x: h.fix.x.clone() }, memo: null });
+/** The model and all its Lego from before the cut (earlier Lego cuts included, when nothing else was changed since). */
+function lgBefore(items) {
+  const now = items.map((h) => { const c = hwCopy(h); c.fix = { d: hwDir(h), x: hwSideVec(h) }; return c; }), old = Lg.done;
+  if (old && old.geometry === S.geometry) {
+    const back = old.M.clone().invert();
+    for (const h of now) { h.P.applyMatrix4(back); h.fix.d.transformDirection(back); h.fix.x.transformDirection(back); }
+    return { ...old, items: [...old.items, ...now] };
+  }
+  return { before: S.geometry.clone(), names: S.partNames, items: now, M: new THREE.Matrix4(), lost: !!old };
+}
+/** Resize the model. Lego that is already cut is taken out first and cut again afterwards, so it keeps the real size. Resolves to true when it told the user something. */
+async function scaleModel(M) {
+  const old = Lg.done;
+  if (!old || old.geometry !== S.geometry) {
+    transformAll(M);
+    if (!old) return false;
+    toast('The Lego connections were scaled along with the model, because the model was changed after they were made. They no longer fit real Lego: press Undo until they are gone, resize, and make them again.', true, 12000);
+    return true;
+  }
+  busy('Resizing, and keeping the Lego at its real size…');
+  await paint();
+  const waiting = Hw.items, items = old.items.map(hwCopy);
+  try {
+    const g = old.before.clone();
+    g.applyMatrix4(old.M);
+    g.computeBoundingBox(); g.computeBoundingSphere();
+    for (const h of items) { h.P.applyMatrix4(old.M); h.P0?.applyMatrix4(old.M); h.fix.d.transformDirection(old.M); h.fix.x.transformDirection(old.M); }
+    Lg.done = null;
+    installGeometry(g);
+    S.partNames = old.names;
+    Hw.items = [...waiting, ...items];
+    transformAll(M);
+    const before = { before: S.geometry.clone(), names: S.partNames, items: items.map(hwCopy), M: new THREE.Matrix4(), lost: old.lost };
+    const res = await heavy.cutHardware(geo.partSoups(S.geometry), items.map(hwSpec), async (m) => { busy(m); await paint(); });
+    await rebuildFromParts(res.parts, S.partNames || visNames());
+    Lg.done = { ...before, geometry: S.geometry };
+    Hw.items = waiting;
+    toast(`Resized. The Lego connections were made again at their real size.${old.lost ? '\n⚠ Lego you made before other changes to the model was scaled with it.' : ''}${res.notes.length ? '\n⚠ ' + res.notes.join('\n⚠ ') : ''}`, !!old.lost || res.notes.length > 0, 7000);
+  } catch (e) {
+    console.error(e);
+    toast('The model was resized, but its Lego connections couldn’t be made again: ' + (e.message || e) + '. They are back in the Lego tab: check them and make them again.', true, 12000);
+  } finally { busy(false); hwChanged(); }
+  return true;
+}
 
 // ------------------------------------------------------------------ ball joints: a ball, a cup (or two) and a screw, slid into pockets in two limbs
 // Click a limb where it should bend. The joint sits in the middle of the limb there, sized to fit it; the screw size steps
@@ -4460,7 +4956,7 @@ async function cutJointsNow() {
   try {
     const snap = snapshot();
     const specs = Jt.items.map(jtSpec);
-    const res = await joint.cutJoints(parts, names, specs, async (m) => { busy(m); await paint(); });
+    const res = await heavy.cutJoints(parts, names, specs, async (m) => { busy(m); await paint(); });
     const taken = new Set([...res.names, ...S.hidden.map((h) => h.name)]);
     let n0 = 1;
     while ([...taken].some((nm) => nm.startsWith(`joint${n0}_`))) n0++; // merged joints leave only some of their pieces
@@ -4468,7 +4964,7 @@ async function cutJointsNow() {
     pushUndo(snap);
     busy('Building the model…');
     await paint();
-    rebuildFromParts([...res.parts, ...res.pieces.map((p) => p.soup)], [...res.names, ...pieceNames]);
+    await rebuildFromParts([...res.parts, ...res.pieces.map((p) => p.soup)], [...res.names, ...pieceNames]);
     const shop = specs.map((J, j) => { const D = joint.jointDims(J); if (D.printed) return `Joint ${n0 + j} (${J.shape === 'tube' ? 'tube hinge' : 'hinge'}): printed ${f1(D.pd)} mm pin (joint${n0 + j}_pin), glue its tip into the far wall${jtMergedTxt(J)}`; return `Joint ${n0 + j}${J.shape === 'tube' ? ' (tube hinge)' : J.kind === 'hinge' ? ' (hinge)' : ''}: ${D.screw} ${J.head === 'grub' ? 'grub screw' : J.head + ' head'} ${f1(D.len)} mm + ${J.head === 'grub' ? '2 nuts' : 'nut'}${jtMergedTxt(J)}`; });
     Jt.items = []; Jt.sel = null;
     jtChanged();
@@ -4532,6 +5028,7 @@ window.addEventListener('pointerup', (e) => {
     }
     down = null; return;
   }
+  if (cutTab === 'hollow' && !placing && !drag) { if (wasClick && wrap.contains(e.target)) hoClick(e); down = null; return; }
   if (keyDrag || keysActive()) { keyPointerUp(e, wasClick); down = null; return; }
   if (drag) {
     viewer.controls.enabled = true;
@@ -4566,7 +5063,7 @@ async function setPreview(on) {
   busy('Building final result…');
   await paint();
   try {
-    const { soup, warnings } = await geo.buildFinal(S.geometry, S.analysis.watertight, logos, busy);
+    const { soup, warnings } = await heavy.buildFinal(S.geometry, S.analysis.watertight, logos, busy);
     const g = geo.previewGeometry(soup);
     S.previewMesh = new THREE.Mesh(g, modelMat);
     viewer.world.add(S.previewMesh);
@@ -4613,12 +5110,12 @@ async function exportParts() {
     const soups = geo.partSoups(S.geometry);
     const names = visNames();
     for (const h of S.hidden) { soups.push(h.soup); names.push(h.name); } // hidden parts are still part of the model
-    const files = [], lines = [];
+    const files = [], lines = [], checks = await heavy.checkParts(soups);
     for (let i = 0; i < soups.length; i++) {
       const file = S.group ? `${names[i]}.stl` : `${base}_${names[i]}.stl`;
       files.push({ name: file, data: new Uint8Array(await geo.writeBinaryStl(soups[i], 'Easy3D Key export').arrayBuffer()) });
       const sz = geo.soupBox(soups[i]).getSize(new THREE.Vector3());
-      const chk = geo.analyze(geo.previewGeometry(soups[i]));
+      const chk = checks[i];
       lines.push(`${file}: ${f1(sz.x)} × ${f1(sz.y)} × ${f1(sz.z)} mm · ${chk.watertight ? 'watertight ✓' : (chk.open + chk.nonManifold) + ' problem edges'}`);
     }
     busy('Zipping…');
@@ -4645,12 +5142,12 @@ async function exportStl() {
   busy('Building STL…');
   await paint();
   try {
-    const { soup, warnings, usedBoolean } = await geo.buildFinal(S.geometry, S.analysis.watertight, logos, busy);
+    const { soup, warnings, usedBoolean } = await heavy.buildFinal(S.geometry, S.analysis.watertight, logos, busy);
     busy('Writing file…');
     const blob = geo.writeBinaryStl(soup, 'Easy3D Key export');
     const saved = await writeOrDownload(handle, blob, suggested);
     const box = geo.soupBox(soup).getSize(new THREE.Vector3());
-    const chk = geo.analyze(geo.previewGeometry(soup));
+    const [chk] = await heavy.checkParts([soup]);
     toast(`Exported ${saved.saved}${saved.fellBack ? ' (the browser wouldn’t let me save to the folder you picked, so it went to your Downloads folder)' : ''}\n${f1(box.x)} × ${f1(box.y)} × ${f1(box.z)} mm · ${(soup.length / 9).toLocaleString()} triangles · ${chk.watertight ? 'watertight ✓' : (chk.open + chk.nonManifold) + ' problem edges'}${usedBoolean ? '' : ''}${warnings.length ? '\n⚠ ' + warnings.join('\n⚠ ') : ''}`, warnings.length > 0, 9000);
   } catch (e) {
     console.error(e);
@@ -4706,4 +5203,7 @@ window.addEventListener('resize', () => viewer.requestRender());
 // ------------------------------------------------------------------ boot
 updateBounds();
 renderLogoProps();
+if (!heavy.REMOTE) { // network mode: tell the person at this computer which address the other devices open
+  fetch('/api/info').then((r) => r.json()).then((o) => { if (o.addresses?.length) toast(`Open to your network. On another PC on the same Wi-Fi, go to:\n${o.addresses[0]}`, false, 15000); }).catch(() => {});
+}
 window.app = { S, logos, measure, viewer, geo, loadFile, handleFiles, exportStl, setPreview, transformAll, THREE, K, planes: () => planes, Wp, shaftFit, takeWeaponOut };

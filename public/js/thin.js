@@ -2,7 +2,7 @@
 // Everything here works in millimetres, on the model as it is at its current size.
 import * as THREE from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
-import { geometryFromSoup, splitSolids, splitComponents, soupBox, soupToManifold } from './geo.js';
+import { geometryFromSoup, splitSolids, splitComponents, soupBox, soupToManifold, getManifold } from './geo.js';
 
 /** Settings of the thickening: grid size and merge tolerance, both as a share of the minimum wall. */
 export const TUNE = { grid: 1.3, simp: 0.04, rmin: 0.35 };
@@ -90,7 +90,7 @@ export function thinSoup(m, minT) {
 // merged into the solid with a boolean union, so thick areas are never touched and nothing can fold or pass through itself.
 
 /** Distance from point (px,py,pz) to triangle (ax..cz), after Ericson, Real-Time Collision Detection. */
-function pointTri(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz) {
+export function pointTri(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz) {
   const abx = bx - ax, aby = by - ay, abz = bz - az, acx = cx - ax, acy = cy - ay, acz = cz - az;
   const apx = px - ax, apy = py - ay, apz = pz - az;
   const d1 = abx * apx + aby * apy + abz * apz, d2 = acx * apx + acy * apy + acz * apz;
@@ -136,7 +136,7 @@ function soupVolume(s) {
  * app welds points that close together, which would turn the touch into an edge shared by 4 faces. Where two bits that are not
  * neighbours sit on the same spot, one of them is moved a few thousandths of a millimetre along its own surface direction.
  */
-function pullApartTouches(mesh) {
+export function pullApartTouches(mesh) {
   const np = mesh.numProp, vp = mesh.vertProperties, tv = mesh.triVerts;
   const nv = vp.length / np;
   const P = (v, k) => vp[v * np + k];
@@ -287,6 +287,14 @@ export function thickenSolid(wasm, soup, m, minT, say = () => {}) {
   simple.delete();
   merged.delete(); solid.delete(); skins.forEach((s2) => s2.delete());
   return { soup: out, thinTris: nT };
+}
+
+/** Thicken one solid and measure it again: { soup, thinArea, total } or { error }. m (its measurement) may be left out. */
+export async function thickenAndMeasure(soup, m, minT) {
+  const r = thickenSolid(await getManifold(), soup, m || measureSolid(soup), minT);
+  if (r.error) return r;
+  const m2 = measureSolid(r.soup);
+  return { soup: r.soup, thinArea: thinStats(m2, minT).thinArea, total: m2.total };
 }
 
 export { soupBox };

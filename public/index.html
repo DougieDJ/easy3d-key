@@ -139,7 +139,9 @@
         <button data-tab="planes">Planes</button>
         <button data-tab="weapons">Weapons</button>
         <button data-tab="hardware">Dowels &amp; nuts</button>
+        <button data-tab="lego">Lego</button>
         <button data-tab="joints">Joints</button>
+        <button data-tab="hollow">Hollow</button>
         <button data-tab="print">Printable check</button>
       </div>
 
@@ -254,7 +256,8 @@
         <p class="hint small" style="margin-top:8px">The cut bores the round hole, finds the weapon pieces that are free of the figure, and adds the pin (and the twist-lock) to them. If the weapon is still joined to the figure somewhere else (a blade resting on a leg, a tip touching the base), you will be told which end; look for where they touch, press <b>Cut apart where it touches</b> and click that spot (a small yellow ball is cut there; make it big enough to cover the contact). Held in two hands, or with a pommel and a guard? Choose the two-piece option. Several weapons? Do them one after another.</p>
       </div>
 
-      <div id="tabHardware" hidden>
+      <div id="tabHardware" hidden><!-- the Dowels & nuts tab and the Lego tab: same list, settings and handles -->
+        <div id="hwIntro">
         <p class="hint small" style="margin:0 0 8px">Holes for your own hardware. A <b>dowel hole</b> stands the model on a wooden rod. A <b>nut</b> sits inside the model so you can screw in a bolt or a hook and hang it from the ceiling. <b>Square / rectangle</b> cuts a straight-sided hole of any size. <b>Your own shape</b> opens another 3D file (a display stand, say) and cuts that shape out. The gap around each one is added for you. Set the model to its real size first: the sizes here are real millimetres.</p>
         <div class="row wrap">
           <button class="btn sm primary" id="hwAddDowel" title="Then click the model where the rod goes in (the bottom of a foot, say)">+ Dowel hole: click the model</button>
@@ -263,8 +266,85 @@
           <button class="btn sm primary" id="hwAddShape" title="Open a second 3D file (STL, STEP, 3MF, OBJ…) to use as the cutter. Your model stays open. Then click the model where the shape goes in.">+ Your own shape: pick a file…</button>
           <input id="hwShapeInput" type="file" hidden multiple accept=".stl,.3mf,.amf,.ply,.step,.stp,.iges,.igs,.dxf,.fbx,.obj,.blend,.usd,.usdc,.usda,.usdz,.gltf,.bin,.glb,.wrl,.wrz,.dae,.abc">
         </div>
+        </div>
+        <div id="lgIntro" hidden>
+          <p class="hint small" style="margin:0 0 8px">Connect the model to real Lego. Everything here is the real bricks’ size: resize the model and the Lego stays the same. Pick the bricks and which way round, press a button, then click the model.</p>
+          <div class="row seg qStep" id="lgSys" title="Duplo is twice the size of Lego. Pick this before you add anything.">
+            <button data-v="lego" class="on">Lego</button>
+            <button data-v="duplo">Duplo</button>
+          </div>
+          <div class="row seg qStep" id="lgWay">
+            <button data-v="in" class="on" title="Holes in the model for your own Lego pieces. Best for resin: your Lego is the part that bends.">Lego goes into the model</button>
+            <button data-v="out" title="Printed axles, pins, studs and plates on the model, that go into your Lego">Model goes into Lego</button>
+          </div>
+          <div class="row wrap" id="lgAdd">
+            <button class="btn sm primary" data-lg="axle"></button>
+            <button class="btn sm primary" data-lg="pin"></button>
+            <button class="btn sm primary" data-lg="bar"></button>
+            <button class="btn sm primary" data-lg="stud"></button>
+            <button class="btn sm primary" data-lg="block"></button>
+          </div>
+        </div>
         <ul id="hwList"></ul>
         <div id="hwProps" hidden>
+          <div id="lgRows">
+            <div class="row" id="lgCoverRow">
+              <label title="Whole base: every stud of a Lego floor that meets the bottom of the model gets its own socket, both feet on the same grid. It follows the model’s size.">Covers
+                <select id="lgCover">
+                  <option value="base">The whole base (every foot)</option>
+                  <option value="set">A set number of studs</option>
+                </select>
+              </label>
+            </div>
+            <div class="row2" id="lgBlockRow">
+              <label>Piece
+                <select id="lgBlock">
+                  <option value="plate">Plate</option>
+                  <option value="brick">Brick</option>
+                  <option value="beam">Technic beam</option>
+                </select>
+              </label>
+              <label id="lgPoseLbl" title="Lying flat: the piece goes in with its underside first. End first: it slides in along its length, like a bar held in a fist.">Goes in
+                <select id="lgPose">
+                  <option value="flat">Lying flat</option>
+                  <option value="end">End first</option>
+                </select>
+              </label>
+            </div>
+            <div class="row2" id="lgSizeRow">
+              <label id="lgNxLbl"><span>Studs long</span> <input type="number" id="lgNx" step="1" min="1" max="60"></label>
+              <label id="lgNyLbl">Studs wide <input type="number" id="lgNy" step="1" min="1" max="60"></label>
+            </div>
+            <div class="row" id="lgStyleRow">
+              <label title="Round sockets: solid with a hole for each stud, strong and the best choice for resin. Brick underside: hollow with tubes, like the bottom of a real brick.">Underneath
+                <select id="lgStyle">
+                  <option value="sockets">Round sockets (strong, best for resin)</option>
+                  <option value="tubes">Hollow with tubes (like a real brick)</option>
+                </select>
+              </label>
+            </div>
+            <div class="row" id="lgClickRow">
+              <label id="lgClickLbl"><span>Hold</span>
+                <select id="lgClick">
+                  <option value="0"></option>
+                  <option value="1"></option>
+                </select>
+              </label>
+            </div>
+            <p class="hint small" id="lgFdm" style="color:var(--warn);margin:0 0 6px" hidden>FDM only (PETG, nylon or PLA). The two halves have to bend, and resin snaps.</p>
+            <div class="row2">
+              <label id="lgLenLbl"><span>Length (mm)</span> <input type="number" id="lgLen" step="0.5" min="0.5"></label>
+              <label title="Space left on every side. More = looser, less = tighter. Print one small test first: every printer is a little different.">Gap each side (mm) <input type="number" id="lgGap" step="0.01" min="0" max="1"></label>
+            </div>
+            <div class="row" id="lgBaseRow">
+              <label id="lgBaseLbl"><span>Sleeve (mm)</span> <input type="number" id="lgBase" step="0.5" min="0" max="60"></label>
+            </div>
+            <div class="row wrap">
+              <label class="chk" id="lgThroughLbl"><input type="checkbox" id="lgThrough"> all the way through the model</label>
+              <label class="chk" id="lgFlatLbl" title="Cuts the model off level at this height, so it stands flat on the bricks. Move it along its direction to set the height."><input type="checkbox" id="lgFlat"> cut the model flat here</label>
+              <button class="btn sm" id="lgBaseFit" title="Make it just big enough for the bottom of the model">Fit it to the model’s base</button>
+            </div>
+          </div>
           <div id="hwDowelRows">
             <div class="row2">
               <label>Rod size
@@ -419,14 +499,15 @@
             <button class="btn sm danger" id="hwDel">Delete</button>
           </div>
           <div class="kv" style="margin-top:6px"><span>Hole</span><b id="hwSize">–</b></div>
-          <div class="kv"><span>Thinnest wall around it</span><b id="hwWall">–</b></div>
+          <div class="kv"><span id="hwWallLbl">Thinnest wall around it</span><b id="hwWall">–</b></div>
           <div class="row wrap" id="hwFitRow" hidden><button class="btn sm" id="hwFit"></button></div>
         </div>
         <div class="row wrap" style="margin-top:10px">
           <button class="btn sm primary" id="hwCut" disabled>Cut the holes</button>
           <button class="btn sm" id="hwUndo" disabled>Undo</button>
         </div>
-        <p class="hint small" style="margin-top:8px">Pink = what gets cut away, green = the slot piece you glue back. Each hole is cut into every part it reaches. Slot pieces and kept cut-outs are added as their own parts (top right) and go in the export ZIP. Hanging something heavy? Slide the nut in from the side, so the bolt pulls it against the model, not out of its hole.</p>
+        <p class="hint small" id="lgFoot" style="margin-top:8px" hidden>Pink = cut out of the model, blue = added to it. Holding on at two places (a foot and a hand, say) keeps a model much steadier than one. For another Lego piece, use <b>Your own shape</b> in Dowels &amp; nuts with a 3D file of it. This app isn’t made or approved by the LEGO Group.</p>
+        <p class="hint small" id="hwFoot" style="margin-top:8px">Pink = what gets cut away, green = the slot piece you glue back. Each hole is cut into every part it reaches. Slot pieces and kept cut-outs are added as their own parts (top right) and go in the export ZIP. Hanging something heavy? Slide the nut in from the side, so the bolt pulls it against the model, not out of its hole.</p>
       </div>
 
       <div id="tabJoints" hidden>
@@ -716,6 +797,26 @@
         </details>
       </div>
 
+      <div id="tabHollow" hidden>
+        <p class="hint small" style="margin:0 0 8px">Makes pieces light: arms, wings or a head hollow, legs and feet solid so the figure stands. Set the size and cut the model into pieces first. Then tick some pieces, set their wall, press Hollow, and do the next group with another wall.</p>
+        <div class="row wrap">
+          <button class="btn sm" id="hoAll">Tick all</button>
+          <button class="btn sm" id="hoNone">Untick all</button>
+          <span class="hint small">or click them on the model</span>
+        </div>
+        <ul id="hoList" class="picks"></ul>
+        <label class="rng" title="The wall is at least this thick everywhere, also around sockets and holes inside the piece. Many slicers advise 1 mm or more; thinner needs a well-tuned printer.">Wall thickness for the ticked pieces
+          <span class="rngv"><input type="range" id="hoWall" min="0.1" max="2" step="0.05" value="1"><b id="hoWallV">1.00 mm</b></span>
+        </label>
+        <div class="row wrap">
+          <button class="btn primary" id="hoGo" disabled>Hollow ticked</button>
+          <button class="btn sm" id="hoFill" disabled title="Fills the hollow space of the ticked pieces again">Make solid again</button>
+          <button class="btn sm" id="hoUndo" disabled>Undo</button>
+        </div>
+        <div class="hint small" id="hoNote" style="margin-top:8px;white-space:pre-line"></div>
+        <p class="hint small" style="margin:8px 0 0"><b>Resin needs a way out.</b> A closed space stays full of liquid resin. Give each hollow space a drain hole or two, here (<b>Dowels &amp; nuts</b> tab, a 2 to 3 mm dowel hole through the wall) or in your slicer.</p>
+      </div>
+
       <div id="tabPrint" hidden>
         <p class="hint small" style="margin:0 0 8px">Only if you plan to <b>3D print</b> it. Checks the model <b>at the size it is now</b> for walls too thin to print (a cape, a wing, wisps of hair) and thickens just those. Thick, solid areas are left alone. Set the size first: scale it down afterwards and thin walls get thinner again.</p>
         <label class="rng" title="Anything thinner than this counts as hairline. Most printers manage 0.4 mm; 0.2 to 0.3 mm is the very least.">Thinnest wall to allow
@@ -737,7 +838,7 @@
             <button class="btn sm" id="pSelSmall" title="Floating sparks, embers, dust. The biggest piece is never ticked.">Tick</button>
           </div>
           <label class="chk" style="margin-top:6px"><input type="checkbox" id="pOnlyThin" checked> only list pieces with thin areas</label>
-          <ul id="pList"></ul>
+          <ul id="pList" class="picks"></ul>
           <div class="row wrap">
             <button class="btn primary" id="pThicken" title="Makes the thin areas of the ticked pieces (or of all pieces, if none are ticked) at least as thick as the setting above">Thicken thin areas</button>
             <button class="btn danger" id="pDelete" title="Removes the ticked pieces from the model">Delete ticked</button>

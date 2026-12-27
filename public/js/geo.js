@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import { Brush, Evaluator, ADDITION, SUBTRACTION, INTERSECTION } from 'three-bvh-csg';
+import { legoSolids } from './lego.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
@@ -165,7 +166,8 @@ let wasmPromise = null;
 let wasmSync = null; // set once the wasm has loaded, for code that can't wait (live previews)
 export function getManifold() {
   if (!wasmPromise) {
-    wasmPromise = import('/vendor/manifold-3d/manifold.js').then(async (m) => {
+    wasmPromise = import(typeof window === 'undefined' ? 'manifold-3d/manifold.js' : '/vendor/manifold-3d/manifold.js') // (no window: the network worker)
+      .then(async (m) => {
       const wasm = await m.default();
       wasm.setup();
       wasmSync = wasm;
@@ -1549,6 +1551,7 @@ const unionAll = (wasm, list) => (list.length === 1 ? list[0] : wasm.Manifold.un
 /** The solids of one hole in model space: { cut, holes (cut without the slot), plug | null }. The caller deletes them. */
 export function hardwareSolids(wasm, h, draft = false) {
   const M = hardwareFrame(h);
+  if (h.type === 'lego') { const l = legoSolids(wasm, h, M.elements); return { ...l, holes: null, plug: null }; }
   if (h.type === 'shape') { // a draft (the live preview) leaves the gap out: too slow while dragging
     const put = (gap) => { const l = shapeLocal(wasm, h, gap), t = l.transform(M.elements); l.delete(); return t; };
     const g = draft ? 0 : Math.max(h.gap || 0, 0);
@@ -1569,7 +1572,7 @@ export function hardwareSolids(wasm, h, draft = false) {
 export function hardwarePreview(h) {
   if (!wasmSync) return null;
   const sol = hardwareSolids(wasmSync, h, true);
-  const res = { cut: manifoldToSoup(sol.cut), plug: sol.plug && h.type === 'nut' ? manifoldToSoup(sol.plug) : null };
+  const res = { cut: sol.cut ? manifoldToSoup(sol.cut) : null, plug: sol.plug && h.type === 'nut' ? manifoldToSoup(sol.plug) : null, add: sol.add ? manifoldToSoup(sol.add) : null };
   for (const m of Object.values(sol)) m?.delete();
   return res;
 }
@@ -1587,26 +1590,36 @@ export async function cutHardware(parts, items, say = async () => {}) {
   let loose = false;
   try {
     await say('Cutting the holes…');
-    const sols = items.map((h) => { const s = hardwareSolids(wasm, h); keep(s.cut); keep(s.holes); keep(s.plug); return s; });
-    const cutBoxes = sols.map((s) => s.cut.boundingBox());
+    const sols = items.map((h) => { const s = hardwareSolids(wasm, h); for (const m of Object.values(s)) keep(m); return s; });
+    const boxOf = (s) => { // everything a hole touches: what it cuts and (Lego) what it adds
+      const bs = [s.trim, s.add, s.cut].filter(Boolean).map((m) => m.boundingBox());
+      return { min: [0, 1, 2].map((k) => Math.min(...bs.map((b) => b.min[k]))), max: [0, 1, 2].map((k) => Math.max(...bs.map((b) => b.max[k]))) };
+    };
+    const cutBoxes = sols.map(boxOf);
+    const solids = (m) => { const ps = m.decompose(); let n = 0; for (const q of ps) { if (q.volume() > 1e-3) n++; q.delete(); } return n; };
     const overlaps = (bb, b) => bb.min.x <= b.max[0] && bb.max.x >= b.min[0] && bb.min.y <= b.max[1] && bb.max.y >= b.min[1] && bb.min.z <= b.max[2] && bb.max.z >= b.min[2];
     const out = parts.slice();
     let touched = 0;
     for (let i = 0; i < parts.length; i++) {
       const bb = soupBox(parts[i]);
-      const hit = sols.map((s, j) => j).filter((j) => overlaps(bb, cutBoxes[j]));
+      const hit = sols.map((s, j) => j).filter((j) => overlaps(bb, cutBoxes[j]) || (sols[j].add && items[j].part === i));
       if (!hit.length) continue;
       await say(`Cutting the holes… (part ${i + 1} of ${parts.length})`);
       const before = parts[i].length;
       try {
         const pm = keep(soupToManifold(wasm, parts[i]));
-        const cutter = keep(unionAll(wasm, hit.map((j) => keep(sols[j].cut.translate([0, 0, 0])))));
-        const res = keep(pm.subtract(cutter));
+        const all = (l) => (l.length ? keep(unionAll(wasm, l.map((m) => keep(m.translate([0, 0, 0]))))) : null);
+        const trims = all(hit.map((j) => sols[j].trim).filter(Boolean)), cutter = all(hit.map((j) => sols[j].cut).filter(Boolean));
+        const adds = hit.filter((j) => sols[j].add && items[j].part === i);
+        let res = trims ? keep(pm.subtract(trims)) : pm;
+        const n0 = adds.length ? solids(res) : 0;
+        if (adds.length) res = keep(res.add(all(adds.map((j) => sols[j].add))));
+        if (adds.length && solids(res) > n0) notes.push('A Lego piece doesn’t touch the model, so it is loose. Undo and move it in until it does.');
+        if (cutter) res = keep(res.subtract(cutter));
         const vb = pm.volume(), va = res.volume();
-        if (va < vb - 1e-6) touched++;
-        if (hit.some((j) => items[j].type === 'box' || items[j].type === 'shape')) { // a big cut-out can slice a part in two
-          const count = (m) => { const ps = m.decompose(); let n = 0; for (const q of ps) { if (q.volume() > 1e-3) n++; q.delete(); } return n; };
-          const more = count(res) - count(pm);
+        if (adds.length || va < vb - 1e-6) touched++;
+        if (hit.some((j) => items[j].type === 'box' || items[j].type === 'shape' || (items[j].type === 'lego' && items[j].kind === 'block' && items[j].way === 'in'))) { // a big cut-out can slice a part in two
+          const more = solids(res) - solids(pm);
           if (more > 0) notes.push(`${parts.length > 1 ? `Part ${i + 1}` : 'The model'} is now in ${more + 1} loose pieces: the cut-out went right across it. Undo and make it smaller or less deep if you didn’t want that.`);
         }
         out[i] = manifoldToSoup(res);
@@ -1614,10 +1627,12 @@ export async function cutHardware(parts, items, say = async () => {}) {
         console.warn('hardware cut: part is not a closed solid, using the looser method', e);
         loose = true;
         let s = parts[i];
-        for (const j of hit) {
-          const cs = manifoldToSoup(sols[j].cut);
-          const cb = soupBox(cs);
-          s = subtractLoose(s, cs, cb, cb.getSize(new THREE.Vector3()).length() * 0.1, 1e-6);
+        const less = (m) => { if (!m) return; const cs = manifoldToSoup(m), cb = soupBox(cs); s = subtractLoose(s, cs, cb, cb.getSize(new THREE.Vector3()).length() * 0.1, 1e-6); };
+        for (const j of hit) less(sols[j].trim);
+        const cuts = hit.map((j) => sols[j].cut).filter(Boolean);
+        for (const m of cuts) less(m);
+        for (const j of hit) if (sols[j].add && items[j].part === i) { // laid over the part (slicers join them), with its own holes already out of it
+          s = soupConcat([s, manifoldToSoup(cuts.length ? keep(sols[j].add.subtract(keep(unionAll(wasm, cuts.map((m) => keep(m.translate([0, 0, 0]))))))) : sols[j].add)]);
         }
         if (s.length !== before) touched++;
         out[i] = s;

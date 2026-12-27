@@ -1,6 +1,6 @@
 # Easy3D Key
 
-Fix, resize, cut and brand your 3D models. Runs on your own computer, nothing is uploaded.
+Fix, resize, cut and brand your 3D models. Runs on your own computer, nothing goes to the internet.
 
 ![Easy3D Key: a cut plane with keys placed in each piece](docs/screenshot-cut-with-keys.png)
 
@@ -11,13 +11,27 @@ Fix, resize, cut and brand your 3D models. Runs on your own computer, nothing is
 2. Start it:
    - **Windows:** double-click **start.bat**
    - **Mac:** double-click **start.command**
-   - **Any system:** open a terminal in this folder and run `npm install`, then `npm start`
+   - **Linux:** run `./start.sh` in a terminal in this folder
 3. Drop a 3D file into the browser window.
 
 > **First run takes a minute** while it downloads its libraries. Keep the black window open while you use the app, and close it to quit.
 > **Browser didn't open?** Go to <http://localhost:3333>.
 > **Windows says "protected your PC"?** Click **More info**, then **Run anyway**. If you downloaded a ZIP, right-click it, choose **Extract All**, and run from the extracted folder.
 > **Mac says it can't be opened?** Right-click **start.command**, choose **Open**.
+
+## Use it from other computers at home
+Your strong PC can do the heavy work for a weaker one on the same Wi-Fi or network.
+
+1. On the strong PC, start this file **instead of** the normal one:
+   - **Windows:** double-click **start-network.bat**
+   - **Mac:** double-click **start-network.command**
+   - **Linux:** run `./start-network.sh`
+2. It shows an address like `http://192.168.1.20:3333`. Type that in the browser of the other computer. Nothing needs to be installed there.
+3. Everyone works on their own model. Files are opened from, and saved to, the computer you sit at.
+
+> **First time:** if your computer asks to allow incoming connections, allow it (Windows: **private networks**).
+> **Page doesn't open?** Check that both are on the same Wi-Fi (not a guest network) and that the strong PC is awake with its window open.
+> **Good to know:** there is no password, so anyone on your network can use it while it runs. They can't see your files or each other's models. The normal start file keeps the app private to your own computer.
 
 ## What can you do?
 - **Resize**: type the real size in mm.
@@ -28,7 +42,9 @@ Fix, resize, cut and brand your 3D models. Runs on your own computer, nothing is
 - **Split into parts**: separate pieces become their own parts.
 - **Pick pieces**: files made of named objects (a game model: body, hair, weapons…) can be grouped by those objects, not by hundreds of loose bits. Tick objects in the 3D view, leave some out, export each group as its own STL.
 - **Dowel and nut holes, and cut-outs**: add holes for your own hardware, square or rectangular holes, or cut out the shape of another file (a display stand, say).
+- **Lego**: connect the model to real Lego or Duplo. Cut axle, pin and bar holes or stud sockets into it, or add printed axles, pins, studs and plates. The Lego keeps its real size when you resize the model. (Not made or approved by the LEGO Group.)
 - **Joints**: make a figure poseable. Click a limb and a **ball joint** (turns every way, screw M1 to M5) or a **hinge** (bends one way and back like a door, with a bolt from M1 to M10 as its pin, for knees, elbows and wings; also as a round **tube hinge** that sits neatly in a round limb) is sized to fit it, with pockets cut into both limbs so it hides inside. If the model is posed with bent arms or legs, click both limbs and the joint bends to match. Tighten the screw to hold a pose.
+- **Hollow**: make some pieces light and keep others solid. Tick pieces, set their wall from 0.1 to 2 mm, then do the next group with another wall.
 - **Printable check**: find walls too thin to 3D print.
 - **Export**: STL, or a ZIP with one STL per part.
 
