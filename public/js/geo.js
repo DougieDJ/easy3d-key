@@ -649,7 +649,8 @@ function plugSolid(o, k) {
         const cone = t(t(t(cs.translate([-cx, -cy])).extrude(depth - straightLen, 0, 0, [stub, stub])).translate([cx, cy, straightLen]));
         solid = t(lower.add(t(cone.intersect(prism))));
       }
-      return dir < 0 ? t(solid.mirror([0, 0, 1])) : solid;
+      if (dir < 0) solid = t(solid.mirror([0, 0, 1]));
+      return o.pos ? t(solid.translate([0, 0, o.pos])) : solid; // (a hidden cut's keys stand on the pocket's floor)
     };
     const smallM = build(core, D, D * straight);
     const grown = t(t(core.offset(c / 2, 'Round', 2, 24)).simplify(eps));
@@ -787,8 +788,13 @@ async function regroup(wasm, o, lowerPart, upperPart, cutIslands, uncutIslands, 
     });
     const L = [], U = [];
     if (!cand.length) return { L, U };
-    const below = soupToManifold(wasm, islandPrismSoup(o.axis, isl, o.pos - eps, o.pos));
-    const above = soupToManifold(wasm, islandPrismSoup(o.axis, isl, o.pos, o.pos + eps));
+    const slab = (lo, hi) => {
+      if (o.axis !== 'z') return soupToManifold(wasm, islandPrismSoup(o.axis, isl, lo, hi));
+      const cs = new wasm.CrossSection([isl.outer, ...isl.holes], 'EvenOdd'), up = cs.extrude(hi - lo), m = up.translate([0, 0, lo]); // copes with points that nearly touch
+      cs.delete(); up.delete();
+      return m;
+    };
+    const below = slab(o.pos - eps, o.pos), above = slab(o.pos, o.pos + eps);
     for (const i of cand) {
       const nd = nodes[i];
       const x = nd.m.intersect(nd.side === 'lower' ? below : above);

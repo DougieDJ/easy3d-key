@@ -792,6 +792,24 @@
             <select id="kSlide"></select>
           </label>
         </div>
+        <details class="fold" id="hideBox">
+          <summary>Advanced: hide the cut <span class="hint" id="hideSum">off</span></summary>
+          <label class="chk"><input type="checkbox" id="kHide"> Hide the cut behind an outside skin</label>
+          <p class="hint small" style="margin:6px 0 0">Put the plane near a sleeve, belt, glove, boot, collar or hair. The cut then follows that edge instead of the flat plane: one part keeps it as a skin, the other drops in behind it, with the key at the bottom.</p>
+          <div id="hideRows" hidden>
+            <div class="row2">
+              <label title="How far the other part drops in behind the skin, before the key starts. Empty = automatic.">Drops in by (mm) <input type="number" id="kHDepth" step="0.5" min="0.5" placeholder="auto"></label>
+              <label title="How far from the plane to look for an edge. Empty = automatic. Make it smaller if a different edge is picked than the one you want.">Look within (mm) <input type="number" id="kHReach" step="1" min="0.5" placeholder="auto"></label>
+            </div>
+            <div class="row2">
+              <label title="The part that keeps the clothing as an outside skin. The other one slides into it.">Skin stays on
+                <select id="kHSide"><option value="auto">automatic</option><option value="lower">lower part</option><option value="upper">upper part</option></select>
+              </label>
+              <label title="The skin around the pocket is at least this thick, except at the edge itself.">Skin at least (mm) <input type="number" id="kHWall" step="0.1" min="0.1" value="0.8"></label>
+            </div>
+          </div>
+          <div class="hint small" id="kHNote" style="margin-top:6px;white-space:pre-line"></div>
+        </details>
         <div class="kv" style="margin-top:8px"><span>Selected key</span><b id="keysInfo">–</b></div>
         <div class="kv"><span>Its socket</span><b id="keysInfo2">–</b></div>
         </details>

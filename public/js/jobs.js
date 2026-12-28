@@ -5,11 +5,19 @@ import * as thin from './thin.js';
 import * as joint from './joint.js';
 import * as repair from './repair.js';
 import { hollowPiece } from './hollow.js';
+import * as seam from './seam.js';
 
 /** A ready-made model: joined-up mesh, its check, and how many loose pieces each part has. */
 function ready(g, soups) {
   g.userData = { check: geo.analyze(g), pieces: soups.map((s) => geo.splitSolids(s).length) };
   return g;
+}
+
+/** The part a hidden cut was last planned on, kept ready: the same one is asked about again each time its plane moves. */
+let last = null;
+async function ready4seam(soup) {
+  if (!last || last.soup.length !== soup.length || last.soup.some((x, i) => x !== soup[i])) last = { soup: soup.slice(), mesh: await seam.prepSeam(soup) };
+  return last.mesh;
 }
 
 export const JOBS = {
@@ -46,6 +54,8 @@ export const JOBS = {
     });
     return list;
   },
+  planSeams: async (say, soup, ...a) => seam.planSeams(await ready4seam(soup), ...a),
+  hideCut: async (say, soup, ...a) => seam.hideCut(await ready4seam(soup), ...a, say),
   hollowPiece: (say, ...a) => hollowPiece(...a, say),
   thicken: (say, soup, minT) => thin.thickenAndMeasure(soup, null, minT),
 };

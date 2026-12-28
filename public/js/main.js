@@ -1370,7 +1370,7 @@ $('btnSplit').addEventListener('click', async () => {
 // object sitting on that plane; keys can be auto-placed per piece, added, dragged, resized, flipped and deleted.
 // The plane can be tilted: all key work happens in a local frame where the plane is z = 0 (x/y run across it), and results
 // are rotated back. `axis` + two tilt angles give the plane's normal; `pos` is its distance from the origin along it.
-const K = { off: new Set(), axis: 'z', tp: 0, tq: 0, pos: 0, style: 'cone', edge: 'inside', size: 0, sides: 6, stub: 40, straight: 50, rodMode: 'pin', wall: 2, angle: 15, clear: 1, slide: 'x', slideSign: 1, per: 1, manual: false, sel: null, frame: null, picking: false };
+const K = { off: new Set(), axis: 'z', tp: 0, tq: 0, pos: 0, style: 'cone', edge: 'inside', size: 0, sides: 6, stub: 40, straight: 50, rodMode: 'pin', wall: 2, angle: 15, clear: 1, slide: 'x', slideSign: 1, per: 1, hide: false, hDepth: 0, hReach: 0, hSide: 'auto', hWall: 0.8, manual: false, sel: null, frame: null, picking: false };
 let keys = [];
 let keySeq = 0;
 let sec = null; // cross-section pieces at the plane
@@ -1409,6 +1409,7 @@ const keysActive = () => inCut() && !!S.geometry;
 const selKey = () => keys.find((k) => k.id === K.sel) || null;
 /** A key that will be used: it sits in a piece, and that piece is ticked under “Pieces to cut”. */
 const keyLive = (k, off = K.off) => k.isl >= 0 && !off.has(k.part);
+const keyZ = (k) => k.fit?.pos || 0; // a hidden cut's keys stand on the pocket's floor, not on the plane
 
 const E = { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1) };
 const rad = (d) => (d * Math.PI) / 180;
@@ -1437,7 +1438,7 @@ function projRange() {
 function keyOpts() {
   return { axis: 'z', pos: 0, slide: localSlide(), slideSign: K.slideSign, style: K.style, sides: K.sides, stub: K.stub / 100, angle: K.angle, clearance: K.clear };
 }
-const toWorld = (u, v) => new THREE.Vector3(u, v, 0); // plane-frame point (the key group carries the frame's transform)
+const toWorld = (u, v, z = 0) => new THREE.Vector3(u, v, z); // plane-frame point (the key group carries the frame's transform)
 
 const fillsPiece = (k) => k.style === 'plug' || k.style === 'flat' || (k.style === 'cone' && !k.size); // one per piece: it follows the whole outline
 function keySizeFor(r, style = K.style) {
@@ -1448,7 +1449,7 @@ function keySizeFor(r, style = K.style) {
   return { width, length: Math.round(width * 1.25 * 2) / 2, depth };
 }
 /** The settings that belong to one key (it starts with the defaults, or a copy of the key it was added next to). */
-const FIT = ['style', 'edge', 'size', 'sides', 'stub', 'straight', 'rodMode', 'wall', 'angle', 'slide', 'slideSign'];
+const FIT = ['style', 'edge', 'size', 'sides', 'stub', 'straight', 'rodMode', 'wall', 'angle', 'slide', 'slideSign', 'hide', 'hDepth', 'hReach', 'hSide', 'hWall'];
 const fitOf = (src) => Object.fromEntries(FIT.map((p) => [p, src[p]]));
 function makeKey(u, v, r, side = 'lower', from = K) {
   return { id: ++keySeq, u, v, side, ...keySizeFor(from.style === 'cone' && from.size ? from.size / 2 : r, from.style), ...fitOf(from) };
@@ -1475,9 +1476,11 @@ function autoPlace() {
   K.sel = null;
   if (!sec) return;
   let skipped = 0;
-  for (const isl of sec.islands) {
+  for (const [i, isl] of sec.islands.entries()) {
     if (K.off.has(isl.part)) continue;
-    const ks = placeKeysIn(isl);
+    const hid = canHide(K) ? K.plan?.get(i) : null;
+    const ks = placeKeysIn(hid?.ok ? hid.isl : isl);
+    ks?.forEach((k) => { k.home = i; });
     if (!ks) { skipped++; continue; }
     keys.push(...ks);
   }
@@ -1523,37 +1526,122 @@ function sectionFor(g, frame) {
   return geo.sectionIslands(local, g.index.array, 'z', 0, g.attributes.part?.array);
 }
 
+// Hidden cuts ("Hide the cut" under Key shape & fit): seam.js looks near the plane for an edge of the model to come apart along. That takes a
+// moment, so it runs once the plane has been still for a bit; the answers are kept per model and plane. K.plan = the answers for what is shown now.
+const canHide = (k) => !!k.hide && k.style !== 'dovetail'; // a dovetail slides in sideways: it could never leave the pocket
+const hideOpts = (k) => ({ depth: k.hDepth, reach: k.hReach, side: k.hSide, wall: k.hWall });
+const seamStore = new WeakMap(); // geometry -> { parts, plans }
+const homePoint = (isl) => { if (!isl._home) { const p = geo.placeInIsland(isl, 1)[0]; isl._home = p ? [p.u, p.v] : [(isl.box[0] + isl.box[2]) / 2, (isl.box[1] + isl.box[3]) / 2]; } return isl._home; };
+/** Which pieces of the cut should be hidden, and how: piece number -> settings. */
+function hideWants(section, list, off, auto = false) {
+  const want = new Map();
+  if (!section) return want;
+  for (const k of list) if (canHide(k) && k.home >= 0 && !off.has(section.islands[k.home].part)) want.set(k.home, hideOpts(k));
+  if ((auto || K.style === 'flat') && canHide(K)) section.islands.forEach((isl, i) => { if (!off.has(isl.part) && !want.has(i) && (auto || !list.some((k) => k.home === i))) want.set(i, hideOpts(K)); });
+  return new Map([...want].sort((a, b) => a[0] - b[0]));
+}
+const planId = (frame, want) => JSON.stringify([frame.M.elements.map((x) => +x.toFixed(5)), ...want]);
+const storeOf = (g) => { let s = seamStore.get(g); if (!s) seamStore.set(g, s = { parts: new Map(), plans: new Map() }); return s; };
+/** The hidden cuts for these pieces: piece number -> what was found (or why not). */
+async function planHidden(g, frame, section, want, soupOf) {
+  const st = storeOf(g), id = planId(frame, want);
+  if (st.plans.has(id)) return st.plans.get(id);
+  const out = new Map();
+  for (const part of new Set([...want.keys()].map((i) => section.islands[i].part))) {
+    const at = [...want.keys()].filter((i) => section.islands[i].part === part);
+    const list = at.map((i) => { const [u, v] = homePoint(section.islands[i]); return { u, v, hide: want.get(i) }; });
+    let res;
+    try {
+      if (!st.parts.has(part)) st.parts.set(part, await heavy.prepSeam(soupOf(part)));
+      res = await heavy.planSeams(st.parts.get(part), frame.M.elements.slice(), list);
+    } catch (e) { res = list.map(() => ({ ok: false, reason: e.message || String(e) })); }
+    at.forEach((i, j) => out.set(i, res[j]));
+  }
+  if (st.plans.size > 60) st.plans.clear();
+  st.plans.set(id, out);
+  return out;
+}
+let seamTimer = 0, seamBusy = false;
+/** Fetch the plan for what is on screen: at once when it is known, otherwise look for it as soon as the plane is left alone. */
+function currentPlan() {
+  clearTimeout(seamTimer);
+  K.plan = null;
+  const g = S.geometry; if (!g || !sec || !K.frame) return;
+  const want = hideWants(sec, keys, K.off, !K.manual);
+  if (!want.size) return;
+  K.plan = storeOf(g).plans.get(planId(K.frame, want)) || null;
+  if (K.plan || !keysActive()) return;
+  seamTimer = setTimeout(lookForEdge, 600);
+}
+async function lookForEdge() {
+  if (seamBusy || keyDrag || !keysActive() || !$('busy').hidden) { clearTimeout(seamTimer); seamTimer = setTimeout(lookForEdge, 400); return; }
+  const g = S.geometry, want = hideWants(sec, keys, K.off, !K.manual); if (!want.size) return;
+  seamBusy = true;
+  busy('Looking for an edge to hide the cut behind…');
+  await paint();
+  try { K.plan = await planHidden(g, K.frame, sec, want, (part) => geo.partSoups(g)[part]); }
+  finally { seamBusy = false; busy(false); }
+  if (S.geometry !== g) return;
+  if (!K.manual) autoPlace(); // the keys stand on the floor of the pocket, which has its own outline
+  else for (const k of keys) {
+    const s = canHide(k) && K.plan.get(k.home); if (!s?.ok || geo.inIsland(s.isl, k.u, k.v)) continue;
+    const p = geo.placeInIsland(s.isl, 1)[0]; if (p) { k.u = p.u; k.v = p.v; }
+  }
+  refreshKeys();
+}
+/** What to say under the tick box about the selected key's hidden cut (or the first one). */
+function hideNote() {
+  const F = selKey() || K;
+  if (F.style === 'dovetail') return 'A dovetail slides in from the side, so it can’t sit in a pocket. Pick another key shape to hide the cut.';
+  if (!F.hide) return '';
+  const s = K.plan?.get(selKey()?.home ?? [...(K.plan?.keys() || [])][0]);
+  if (!s) return !sec ? 'The plane misses the model.' : K.plan === null && hideWants(sec, keys, K.off, !K.manual).size ? 'Looking for an edge…' : '';
+  if (!s.ok) return '⚠ ' + s.reason;
+  const pct = Math.round(s.along * 100);
+  return `✓ Follows an edge for ${pct >= 97 ? 'the whole' : pct + '% of the'} way round (orange line). The ${s.skin} part keeps the outside skin; the other part drops ${f1(s.sunk)} mm into it.`
+    + (pct < 80 ? ' The rest of the line may show: move or tilt the plane to follow the edge better.' : '') + (s.short ? ' There was no room to go deeper.' : '')
+    + (s.joined ? '\n⚠ These two sides also touch somewhere else (a hand on a hip, two feet on one base), so this cut alone can’t free them. Cut that spot first, or on this same plane.' : '');
+}
+
 function computeSection() {
   const g = S.geometry;
   K.frame = g ? planeFrame() : null;
   sec = g ? sectionFor(g, K.frame) : null;
   if (!sec) $('kPieces').textContent = 'plane misses the model';
-  if (!K.manual) autoPlace();
+  if (!K.manual) { currentPlan(); autoPlace(); }
 }
 
 /** Which piece a key sits in, how far its socket must open to reach the edge, and whether it fits there. */
 function deriveKey(k) {
   k.isl = sec ? sec.islands.findIndex((i) => geo.inIsland(keyShape(i, k), k.u, k.v)) : -1;
-  k.part = k.isl >= 0 ? sec.islands[k.isl].part : 0;
+  if (k.isl >= 0) k.home = k.isl;
+  else if (canHide(k) && k.anchor && sec) k.home = sec.islands.findIndex((i) => geo.inIsland(i, ...k.anchor)); // a pocket's floor can lie beside the piece on the plane
+  else k.home = -1;
+  const hid = canHide(k) && k.home >= 0 ? K.plan?.get(k.home) : null;
+  k.seam = hid || null;
+  if (canHide(k) && k.home >= 0) { k.anchor = homePoint(sec.islands[k.home]); k.isl = !hid?.ok || geo.inIsland(hid.isl, k.u, k.v) ? k.home : -1; }
+  k.part = k.home >= 0 ? sec.islands[k.home].part : 0;
+  const shape = hid?.ok ? hid.isl : sec?.islands[k.isl]; // what the key has to fit in: the pocket's floor, or the piece on the plane
   k.slotLen = k.length / 2;
   k.tight = false;
   k.poly = null;
   k.reach = Math.hypot(k.width, k.length) / 2;
   k.fit = { style: k.style, sides: k.sides, stub: k.stub / 100, straight: (k.straight ?? 50) / 100, rodMode: k.rodMode || 'pin', wall: k.wall, angle: k.angle, slide: localSlide(k), slideSign: k.slideSign };
+  if (hid?.ok) k.fit.pos = hid.floor;
   k.shape = null;
   if (k.isl >= 0 && k.style === 'plug') {
-    k.shape = sec.islands[k.isl];
+    k.shape = shape;
     k.reach = Math.sqrt(k.shape.area / Math.PI);
   } else if (k.isl >= 0 && k.style === 'cone') {
-    const c = geo.conePolygon(keyShape(sec.islands[k.isl], k), k.u, k.v, k.sides, coneWall(k), k.size ? k.size / 2 : Infinity);
+    const c = geo.conePolygon(keyShape(shape, k), k.u, k.v, k.sides, coneWall(k), k.size ? k.size / 2 : Infinity);
     k.poly = c.poly; k.reach = c.rmax; k.tight = c.rmax < 3;
   } else if (k.isl >= 0 && k.style === 'rod') {
     k.length = k.width; k.reach = k.width / 2;
-    k.tight = geo.edgeDistance(sec.islands[k.isl], k.u, k.v) < k.width / 2 + K.clear / 2 + 1; // under 1 mm of material left beside the hole
+    k.tight = geo.edgeDistance(shape, k.u, k.v) < k.width / 2 + K.clear / 2 + 1; // under 1 mm of material left beside the hole
   } else if (k.isl >= 0 && k.style === 'flat') {
-    k.reach = Math.sqrt(sec.islands[k.isl].area / Math.PI);
+    k.reach = Math.sqrt(shape.area / Math.PI);
   } else if (k.isl >= 0) {
-    const isl = sec.islands[k.isl];
+    const isl = shape;
     if (k.style === 'dovetail') {
       const d = geo.exitDistance(isl, k.u, k.v, localSlide(k), 'z', k.slideSign, k.length / 2);
       if (Number.isFinite(d)) k.slotLen = d;
@@ -1603,6 +1691,8 @@ function drawKeys() {
   plane.userData.isPlane = true;
   keysGroup.add(plane);
   keys.forEach(deriveKey);
+  currentPlan();
+  keys.forEach(deriveKey);
   const keyedIsl = new Set(keys.filter((k) => keyLive(k)).map((k) => k.isl));
   sec.islands.forEach((isl, i) => {
     for (const loop of [isl.outer, ...isl.holes]) {
@@ -1613,6 +1703,16 @@ function drawKeys() {
     }
   });
   $('kPieces').textContent = `${keyedIsl.size} of ${sec.islands.length} piece${sec.islands.length === 1 ? '' : 's'} will be cut`;
+  // hidden cuts: the edge the parts come apart along, and the floor of the pocket
+  for (const s of K.plan?.values() || []) {
+    if (!s.ok) continue;
+    const loops = [...s.line.map((l) => [l, 0xff9f1c]), [s.isl.outer.map(([u, v]) => [u, v, s.floor]), 0xffd166]];
+    for (const [pts, color] of loops) {
+      const line = new THREE.LineLoop(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pts.flat(), 3)), new THREE.LineBasicMaterial({ color, depthTest: false }));
+      line.renderOrder = 8;
+      keysGroup.add(line);
+    }
+  }
   // keys
   markClashes();
   for (const k of keys) {
@@ -1626,15 +1726,17 @@ function drawKeys() {
       if (!geo.manifoldReady() && !drawKeys.waiting) { drawKeys.waiting = true; geo.getManifold().then(() => { drawKeys.waiting = false; keysChanged(); }); }
       const pr = Math.max(0.8, k.reach * 0.14);
       const pin = new THREE.Mesh(new THREE.SphereGeometry(pr, 14, 10), new THREE.MeshBasicMaterial({ color: 0xff4d4d, depthTest: false }));
-      pin.position.copy(toWorld(k.u, k.v)); pin.renderOrder = 10; pin.userData.keyId = k.id;
+      pin.position.copy(toWorld(k.u, k.v, keyZ(k))); pin.renderOrder = 10; pin.userData.keyId = k.id;
       keysGroup.add(pin);
       continue;
     }
     if (k.style === 'flat' && k.isl >= 0) { // a clean cut: tint the whole piece, there is nothing to draw for a key
-      const isl = sec.islands[k.isl];
+      const isl = k.seam?.ok ? k.seam.isl : sec.islands[k.isl];
       const shape = new THREE.Shape(isl.outer.map(([u, v]) => new THREE.Vector2(u, v)));
       for (const h of isl.holes) shape.holes.push(new THREE.Path(h.map(([u, v]) => new THREE.Vector2(u, v))));
-      keysGroup.add(new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({ color: colour, transparent: true, opacity: selected ? 0.35 : 0.22, side: THREE.DoubleSide, depthWrite: false })));
+      const sheet = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({ color: colour, transparent: true, opacity: selected ? 0.35 : 0.22, side: THREE.DoubleSide, depthWrite: false }));
+      sheet.position.z = keyZ(k);
+      keysGroup.add(sheet);
     }
     if (sol.small.length) {
       const kg = geo.previewGeometry(sol.small);
@@ -1655,7 +1757,7 @@ function drawKeys() {
     // pin marking the exact spot
     const r = Math.max(0.8, k.style === 'cone' || k.style === 'flat' ? (k.reach || 6) * 0.14 : Math.min(k.width, k.length) * 0.12);
     const pin = new THREE.Mesh(new THREE.SphereGeometry(r, 14, 10), new THREE.MeshBasicMaterial({ color: selected ? 0xffffff : colour, depthTest: false }));
-    pin.position.copy(toWorld(k.u, k.v));
+    pin.position.copy(toWorld(k.u, k.v, keyZ(k)));
     pin.renderOrder = 10;
     pin.userData.keyId = k.id;
     keysGroup.add(pin);
@@ -1687,6 +1789,7 @@ function drawKeys() {
 const RODTXT = { pin: 'pin &amp; hole', hole2: 'hole in both', hole1: 'hole in one part' };
 const keyWarnHTML = (k) => k.style === 'plug' && k.thin ? '<span class="warn" title="This piece is too thin for a plug after the skin is kept: the joint would be fragile. Make the skin smaller, move the plane to a thicker spot, or use another key shape.">⚠ too thin</span>'
   : k.style === 'plug' && k.wallThin ? '<span class="warn" title="Less than 1.5 mm of skin is left around the plug: the wall of the other part will be fragile.">⚠ thin skin</span>'
+  : canHide(k) && k.seam && !k.seam.ok ? '<span class="warn" title="No edge found to hide this cut behind: see Hide the cut, below">⚠ can’t hide</span>'
   : k.clash ? '<span class="warn" title="Too close to another key: they would cut into each other">⚠ overlaps</span>' : k.isl < 0 ? '<span class="warn" title="Outside the model: this key will be skipped">⚠ outside</span>' : k.tight ? '<span class="warn" title="Close to the edge of its piece: the key may be cut off">⚠ near edge</span>' : '';
 const keySizeTxt = (k) => k.style === 'flat' ? 'no key' : k.style === 'rod' ? `⌀${f1(k.width)} × ${f1(k.depth)}` : k.style === 'plug' ? `${f1(k.depth)} deep` : k.style === 'cone' ? `⌀${f1(k.reach * 2)} × ${f1(k.depth)}` : `${f1(k.width)}×${f1(k.length)}×${f1(k.depth)}`;
 const keyTagTxt = (k) => k.style === 'flat' ? 'flat cut' : k.style === 'rod' ? `rod, ${RODTXT[k.rodMode || 'pin']}` : k.style === 'plug' ? 'plug &amp; socket' : k.style === 'cone' ? `${k.sides}-side cone${k.edge === 'outer' ? ', outer' : ', inner'}` : k.style;
@@ -1900,6 +2003,12 @@ function syncKeysUI() {
   $('kPer').disabled = fillsPiece(F); $('kPer').title = flat ? 'A flat cut has no key: it just cuts every piece the plane crosses' : plug ? 'A plug follows the whole outline of its piece, so there is one per piece' : cone && !F.size ? 'A cone with no size set fills its whole piece, so there is one per piece. Give it a size to put several in one piece' : 'Keys per piece when auto-placing';
   $('kPStraight').value = F.straight; $('kPTip').value = F.stub; $('kPWall').value = F.wall;
   $('kReach').value = F.edge; $('kWallRow').hidden = F.edge === 'outer'; $('kSides').value = F.sides; $('kStub').value = F.stub; $('kWall').value = F.wall; if (document.activeElement !== $('kSize')) $('kSize').value = F.size || '';
+  const dove = F.style === 'dovetail';
+  $('kHide').checked = !!F.hide && !dove; $('kHide').disabled = dove; $('hideRows').hidden = !canHide(F);
+  $('hideSum').textContent = canHide(F) ? 'on' : 'off';
+  $('kHSide').value = F.hSide;
+  for (const [id, v] of [['kHDepth', F.hDepth], ['kHReach', F.hReach], ['kHWall', F.hWall]]) if (document.activeElement !== $(id)) $(id).value = v || '';
+  $('kHNote').textContent = hideNote();
   $('kFitFor').textContent = selKey() ? `Key ${keys.indexOf(selKey()) + 1}` : 'new keys';
   $('kStyle').value = F.style; $('kClear').value = K.clear; $('kAngle').value = F.angle; $('kPer').value = K.per;
 }
@@ -1908,6 +2017,7 @@ function refreshKeys(recompute = false) {
   if (recompute) computeSection();
   savePlane();
   drawKeys();       // also derives per-key info
+  $('kHNote').textContent = hideNote();
   renderKeyList();
   renderPlaneList();
 }
@@ -2404,7 +2514,8 @@ $('kAdd').addEventListener('click', () => {
   if (cone && counts.every((c) => c > 0)) { toast('Every piece already has its key. Drag one to move it, or delete one first.', true); return; }
   let best = cone ? counts.findIndex((c) => c === 0) : 0;
   sec.islands.forEach((isl, i) => { if (cone ? counts[i] === 0 && isl.area > sec.islands[best].area : counts[i] < counts[best] || (counts[i] === counts[best] && isl.area > sec.islands[best].area)) best = i; });
-  const pts = geo.placeInIsland(keyShape(sec.islands[best], base), counts[best] + 1);
+  const hid = canHide(base) ? K.plan?.get(best) : null;
+  const pts = geo.placeInIsland(hid?.ok ? hid.isl : keyShape(sec.islands[best], base), counts[best] + 1);
   const p = pts[pts.length - 1];
   if (!p) { toast('No room for another key there.', true); return; }
   const prev = selKey();
@@ -2441,7 +2552,8 @@ $('kSizeAll').addEventListener('click', () => {
 /** Change fit settings on the selected key only (or on every key while “change all keys together” is ticked). They also become the defaults for new keys. */
 function setFit(props, reshape = false) {
   const k = selKey();
-  const targets = $('kTogether').checked ? keys : k ? [k] : [];
+  const targets = $('kTogether').checked ? keys.slice() : k ? [k] : [];
+  if (k && 'hide' in fitOf(k) && Object.keys(props)[0][0] === 'h') for (const x of keys) if (x.home === k.home && !targets.includes(x)) targets.push(x); // one piece comes apart in one way
   for (const t of targets) {
     Object.assign(t, props);
     if (reshape) { // a new shape gets a depth that suits it
@@ -2468,14 +2580,17 @@ $('kReach').addEventListener('change', (e) => setFit({ edge: e.target.value }, t
 $('kSides').addEventListener('change', (e) => setFit({ sides: Math.min(Math.max(parseInt(e.target.value, 10) || 6, 3), 16) }));
 numFit('kStub', 'stub', 10, 90); numFit('kWall', 'wall', 0.5, 20); numFit('kAngle', 'angle', 3, 30);
 numFit('kPStraight', 'straight', 10, 100); numFit('kPTip', 'stub', 10, 90); numFit('kPWall', 'wall', 0.5, 50);
+$('kHide').addEventListener('change', (e) => { setFit({ hide: e.target.checked }); keysChanged(true); syncKeysUI(); });
+$('kHSide').addEventListener('change', (e) => setFit({ hSide: e.target.value }));
+for (const [id, prop, hi] of [['kHDepth', 'hDepth', 200], ['kHReach', 'hReach', 200], ['kHWall', 'hWall', 20]]) $(id).addEventListener('input', (e) => { const v = parseFloat(e.target.value); setFit({ [prop]: v > 0 ? Math.min(v, hi) : prop === 'hWall' ? 0.8 : 0 }); }); // empty = automatic
 $('kClear').addEventListener('input', (e) => { const v = parseFloat(e.target.value); if (Number.isFinite(v)) { K.clear = Math.min(Math.max(v, 0), 10); keysChanged(); } });
 $('kSlide').addEventListener('change', (e) => setFit({ slideSign: e.target.value[0] === '+' ? 1 : -1, slide: e.target.value.slice(1) }));
 
 // pointing at the plane: drag a key, or click the plane to move the selected key there
-function planePoint(e) {
+function planePoint(e, z = 0) {
   if (!K.frame) return null;
   const ray = viewer.pickRay(e.clientX, e.clientY).ray.clone().applyMatrix4(K.frame.M);
-  const hit = ray.intersectPlane(new THREE.Plane(E.z, 0), new THREE.Vector3());
+  const hit = ray.intersectPlane(new THREE.Plane(E.z, -z), new THREE.Vector3());
   if (!hit || !sec) return null;
   const u = hit.x, v = hit.y;
   const mu = (sec.box[2] - sec.box[0]) * 0.08 + 2, mv = (sec.box[3] - sec.box[1]) * 0.08 + 2;
@@ -2495,7 +2610,7 @@ function keyPointerDown(e) {
 }
 function keyPointerMove(e) {
   const k = keys.find((x) => x.id === keyDrag.id);
-  const p = planePoint(e);
+  const p = planePoint(e, k && keyZ(k));
   if (!k || !p || !p.inside) return;
   k.u = p.u; k.v = p.v; K.manual = true;
   keysChanged();
@@ -2505,7 +2620,7 @@ function keyPointerUp(e, wasClick) {
   if (keyDrag) { viewer.controls.enabled = true; keyDrag = null; refreshKeys(); return; }
   const k = selKey();
   if (wasClick && k && keysActive() && e.target instanceof Node && $('mainWrap').contains(e.target)) {
-    const p = planePoint(e);
+    const p = planePoint(e, keyZ(k));
     if (p && p.inside) { k.u = p.u; k.v = p.v; K.manual = true; refreshKeys(); }
   }
 }
@@ -2641,6 +2756,7 @@ $('btnKeysApply').addEventListener('click', async () => {
   savePlane();
   busy('Cutting and adding keys…');
   await paint();
+  clearTimeout(seamTimer);
   const mine = { P: activeP, planes: planes.slice() };
   try {
     const snap = snapshot();
@@ -2648,7 +2764,7 @@ $('btnKeysApply').addEventListener('click', async () => {
     const f0 = S.geometry;
     // Every plane works on the pieces the one before left, all in memory: the model only changes if every plane succeeds.
     let parts = geo.partSoups(f0).map((soup, i) => ({ soup, name: oldNames[i] || partName(i + 1), split: false, orig: i }));
-    let gNow = f0, keyCount = 0, skipped = 0, uncutN = 0, planesUsed = 0, realKeys = 0;
+    let gNow = f0, keyCount = 0, skipped = 0, uncutN = 0, planesUsed = 0, realKeys = 0, stuck = false;
     for (let pi = 0; pi < planes.length; pi++) {
       const P = planes[pi];
       loadPlane(P);
@@ -2657,29 +2773,53 @@ $('btnKeysApply').addEventListener('click', async () => {
       await paint();
       if (!gNow) gNow = geo.geometryFromParts(parts.map((p) => p.soup));
       const frame = planeFrame(P);
-      sec = sectionFor(gNow, frame);
+      sec = sectionFor(gNow, frame); K.plan = null; K.frame = frame;
       if (!sec) { skipped += keys.length; continue; }
+      const offNow = new Set(sec.islands.filter((isl) => K.off.has(parts[isl.part]?.orig)).map((isl) => isl.part));
+      const planNow = async () => { keys.forEach(deriveKey); const want = hideWants(sec, keys, offNow); if (want.size) { busy(`${tag}Looking for the edge to hide the cut behind…`); await paint(); K.plan = await planHidden(gNow, frame, sec, want, (i) => parts[i].soup); } };
+      await planNow();
       keys.forEach(deriveKey); // make sure every key's own settings are up to date
       markClashes();
       const applyKeys = keys.slice();
       if (K.style === 'flat') addFlatMarkers(applyKeys, sec, new Set(sec.islands.filter((isl) => K.off.has(parts[isl.part]?.orig)).map((isl) => isl.part))); // flat cut: no key needed
       const inModel = applyKeys.filter((k) => k.isl >= 0);
-      const use = inModel.filter((k) => !K.off.has(parts[sec.islands[k.isl].part]?.orig)); // pieces unticked under “Pieces to cut” are left alone
+      let use = inModel.filter((k) => !K.off.has(parts[sec.islands[k.isl].part]?.orig)); // pieces unticked under “Pieces to cut” are left alone
       if (!use.length) { skipped += applyKeys.length - inModel.length; continue; }
+      for (const k of use) if (canHide(k)) { k.home ??= k.isl; const why = K.plan?.get(k.home); if (why && !why.ok) throw new Error(`${tag}${why.reason} (Or untick “Hide the cut” for that piece.)`); }
       if (use.some((k) => k.clash)) throw new Error(`${tag}some keys overlap each other. Move or shrink them first.`);
       if (use.some((k) => k.style === 'plug')) {
         await geo.getManifold();
         if (use.some((k) => k.style === 'plug' && geo.keySolid(keyOpts(), k).thin)) throw new Error(`${tag}a plug & socket piece is too thin once ${f1(K.wall)} mm of skin is kept around it, so the joint would be fragile. Make the skin smaller, move the plane to a thicker spot, or pick another key shape for that piece.`);
       }
       skipped += applyKeys.length - inModel.length;
+      const o0 = keyOpts(), nUse = use.length, nIsl = sec.islands.length, nKeyed = new Set(use.map((k) => k.home ?? k.isl)).size, nReal = use.filter((k) => k.style !== 'flat').length;
+      const count = () => { keyCount += nUse; realKeys += nReal; planesUsed++; uncutN += nIsl - nKeyed; };
+      const hidden = use.filter(canHide);
+      if (hidden.length) { // pieces with a hidden cut first; the plain ones on this plane follow on what that leaves
+        const next = [];
+        for (const [i, p] of parts.entries()) {
+          const ks = hidden.filter((k) => sec.islands[k.home].part === i);
+          if (!ks.length) { next.push(p); continue; }
+          const st = storeOf(gNow);
+          const r = await heavy.hideCut(st.parts.get(i), frame.M.elements.slice(), o0, ks.map((k) => ({ ...k, seam: null, isl: k.home, from: homePoint(sec.islands[k.home]), hide: hideOpts(k) })), async (m) => { busy(tag + m); await paint(); });
+          stuck ||= r.stuck;
+          for (const x of r.pieces) next.push({ soup: geo.transformSoup(x.soup, frame.Minv), name: p.name, split: true, orig: p.orig });
+        }
+        parts = next; gNow = null; K.plan = null;
+        use = use.filter((k) => !canHide(k));
+        if (!use.length) { count(); continue; }
+        gNow = geo.geometryFromParts(parts.map((p) => p.soup));
+        sec = sectionFor(gNow, frame);
+        use.forEach(deriveKey);
+        use = use.filter((k) => k.isl >= 0);
+      }
       const keyedIdx = new Set(use.map((k) => k.isl));
-      const o0 = keyOpts();
       const o = { ...o0, progress: busy, cutIslands: sec.islands.filter((_, i) => keyedIdx.has(i)), uncut: sec.islands.filter((_, i) => !keyedIdx.has(i)) };
       const local = await heavy.splitPartsWithKeys(parts.map((p) => geo.transformSoup(p.soup, frame.M)), o, use);
       const res = local.map((r) => ({ ...r, soup: r.side ? geo.transformSoup(r.soup, frame.Minv) : parts[r.from].soup }));
       parts = res.map((r) => ({ soup: r.soup, name: parts[r.from].name, split: !!r.side || parts[r.from].split, orig: parts[r.from].orig }));
       gNow = null;
-      keyCount += use.length; realKeys += use.filter((k) => k.style !== 'flat').length; planesUsed++; uncutN += sec.islands.length - keyedIdx.size;
+      count();
     }
     if (!keyCount) { loadPlane(mine.P); refreshKeys(true); toast(K.off.size ? 'Nothing to cut: tick a piece the plane crosses (under “Pieces to cut”).' : (K.style === 'flat' ? 'Nothing to cut: the plane has to cross the model.' : 'Nothing to cut: the plane has to cross the model (and have a key in the piece).'), true); return; }
     const cutMesh = await heavy.weldParts(parts.map((p) => p.soup));
@@ -2698,7 +2838,7 @@ $('btnKeysApply').addEventListener('click', async () => {
     transformAll(new THREE.Matrix4(), true); // re-seat on the bed; all parts move together
     updateInfo(true);
     viewer.frame();
-    toast(`Cut done${planesUsed > 1 ? ` with ${planesUsed} planes` : ''}: the model is now ${names.length} parts (${names.join(', ')}) ${realKeys ? `with ${realKeys} key${realKeys === 1 ? '' : 's'}` : 'with flat cuts, no keys'}${skipped ? ` (${skipped} outside the model skipped)` : ''}${uncutN ? `. ${uncutN} section${uncutN === 1 ? '' : 's'} left uncut (unticked, or no key)` : ''}. You can keep cutting: move the plane, place more keys and cut again.`, false, 10000);
+    toast(`Cut done${planesUsed > 1 ? ` with ${planesUsed} planes` : ''}: the model is now ${names.length} parts (${names.join(', ')}) ${realKeys ? `with ${realKeys} key${realKeys === 1 ? '' : 's'}` : 'with flat cuts, no keys'}${skipped ? ` (${skipped} outside the model skipped)` : ''}${uncutN ? `. ${uncutN} section${uncutN === 1 ? '' : 's'} left uncut (unticked, or no key)` : ''}. You can keep cutting: move the plane, place more keys and cut again.${stuck ? ' ⚠ A hidden joint seems to catch on the way out, so check that it slides in before you print: tilt the plane towards the direction it should slide, or make the pocket less deep.' : ''}`, stuck, 10000);
   } catch (e) {
     console.error(e);
     planes = mine.planes; loadPlane(mine.P); refreshKeys(true); // put the planes back as they were

@@ -5,6 +5,7 @@ import * as thin from './thin.js';
 import * as joint from './joint.js';
 import * as repair from './repair.js';
 import * as hollow from './hollow.js';
+import * as seam from './seam.js';
 import { pack, unpack } from './wire.js';
 
 export const REMOTE = !/^(localhost|.*\.localhost|127\.\d+\.\d+\.\d+|\[::1\])$/i.test(location.hostname);
@@ -62,6 +63,10 @@ export const cropSoup = (...a) => (REMOTE ? ask('cropSoup', a) : geo.cropSoup(..
 export const splitPartsWithKeys = (soups, o, keys) => (REMOTE
   ? ask('splitPartsWithKeys', [soups.map((s, i) => (keys.some((k) => (k.part ?? 0) === i) ? s : null)), o, keys], o.progress)
   : geo.splitPartsWithKeys(soups, o, keys));
+// hidden cuts: away from the host only the part itself is kept here, and the host remembers its own prepared copy
+export const prepSeam = async (soup) => (REMOTE ? { soup } : seam.prepSeam(soup));
+export const planSeams = (mesh, M, list) => (REMOTE ? ask('planSeams', [mesh.soup, M, list]) : seam.planSeams(mesh, M, list));
+export const hideCut = (mesh, M, o, keys, say) => (REMOTE ? ask('hideCut', [mesh.soup, M, o, keys], say) : seam.hideCut(mesh, M, o, keys, say));
 export const takeWeaponOut = (soup, o, say) => (REMOTE ? ask('takeWeaponOut', [soup, o], say) : geo.takeWeaponOut(soup, o, say));
 export const cutJoints = (parts, names, specs, say) => (REMOTE ? ask('cutJoints', [parts, names, specs], say) : joint.cutJoints(parts, names, specs, say));
 export const hollowPiece = (soup, wall, counts, say) => (REMOTE ? ask('hollowPiece', [soup, wall, counts], say) : hollow.hollowPiece(soup, wall, counts, say));

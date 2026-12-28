@@ -38,6 +38,7 @@ Your strong PC can do the heavy work for a weaker one on the same Wi-Fi or netwo
 - **Repair**: one click makes the model watertight.
 - **Crop**: slice off a base or a head.
 - **Cut with keys**: split a model into parts that click back together.
+- **Hide the cut**: let a cut follow the edge of a sleeve, belt, glove, boot, collar or hair, so you hardly see where the parts meet.
 - **Add logos and text**: raised or engraved, wrapped onto curved surfaces.
 - **Split into parts**: separate pieces become their own parts.
 - **Pick pieces**: files made of named objects (a game model: body, hair, weapons…) can be grouped by those objects, not by hundreds of loose bits. Tick objects in the 3D view, leave some out, export each group as its own STL.
@@ -64,6 +65,12 @@ A **plane** is a flat cut. A **key** is a joint that is added on both sides of t
 7. **Need more cuts?** Open the **Planes** tab and press **Add another plane**.
 8. Press the blue **Cut** button at the bottom. **Undo** takes it back.
 9. Press **Export** to get a ZIP with one STL per part.
+
+### Hide the cut
+1. Put the plane close to an edge that goes all the way round: a sleeve, belt, glove, boot, collar or hair. Tilt it the way the edge runs.
+2. Click the key, then open **Key shape & fit**, **Advanced: hide the cut** and tick the box.
+3. An **orange line** shows where the parts will come apart. Wrong edge? Move the plane closer to the right one, or lower **Look within**.
+4. Press **Cut**. One part keeps the clothing as a skin, the other drops in behind it, with the key at the bottom.
 
 > **Tip:** a plane section with no key is **not cut**. Press **Esc** to cancel any "click on the model" mode.
 
