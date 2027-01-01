@@ -459,6 +459,18 @@ export function placeInIsland(isl, count) {
   return placed;
 }
 
+/** The best two spots together: both well inside, and well apart. (placeInIsland takes the roomiest spot first, which leaves the second one lopsided.) */
+export function placePair(isl) {
+  const segs = islandSegments(isl), [x0, y0, x1, y1] = isl.box, step = Math.max(x1 - x0, y1 - y0) / 27 || 1, cells = [];
+  for (let x = (x0 + x1) / 2 - 13 * step; x < x1; x += step) for (let y = (y0 + y1) / 2 - 13 * step; y < y1; y += step) if (inIsland(isl, x, y)) cells.push({ u: x, v: y, r: distToSegs(segs, x, y) });
+  let best = null, bs = 0;
+  for (let i = 0; i < cells.length; i++) for (let j = i + 1; j < cells.length; j++) {
+    const A = cells[i], B = cells[j], sc = Math.min(A.r, B.r, 0.35 * Math.hypot(A.u - B.u, A.v - B.v)) + 0.01 * (A.r + B.r);
+    if (sc > bs) { bs = sc; best = [A, B]; }
+  }
+  return best || [];
+}
+
 /** Distance from (u,v) along the slide direction to where the piece's outline is first crossed beyond `from`. */
 export function exitDistance(isl, u, v, slideAxis, axis, sign, from) {
   const [pi, qi] = inPlaneAxes(axis);
@@ -699,6 +711,7 @@ export function keySolid(o, k) {
   if (o.style === 'cone') return coneSolid(o, k);
   if (o.style === 'plug') return plugSolid(o, k);
   if (o.style === 'rod') return rodSolid(o, k);
+  if (o.style === 'clip') return clipSolid(o, k);
   if (o.style === 'flat') return { small: new Float32Array(0), big: new Float32Array(0), dir: k.side === 'lower' ? 1 : -1 }; // a clean cut: no key at all
   const a = AX[o.axis], s = AX[o.slide];
   const [pi, qi] = inPlaneAxes(o.axis);
@@ -758,6 +771,123 @@ function islandPrismSoup(axis, isl, nLo, nHi) {
   walls(isl.outer, true);
   isl.holes.forEach((h) => walls(h, false));
   return new Float32Array(out);
+}
+
+/**
+ * FDM clips: a loose, double-ended snap clip with a socket in both parts. Each end has two springy arms with a barb; the socket
+ * has a neck the barbs squeeze through. Sizes: w = across the arms, t = thickness, l = how far it goes into each part (mm).
+ */
+export const CLIP_SIZES = {
+  large: { w: 9, t: 6, l: 16 }, long: { w: 6, t: 4, l: 12.8 }, standard: { w: 6, t: 4, l: 10.8 }, short: { w: 6, t: 4, l: 8.8 },
+  small: { w: 4.5, t: 3.2, l: 9.8 }, mini: { w: 3.6, t: 2.6, l: 6.5 },
+};
+/** What a clip is printed in: `grip` = how far each arm bends going in, as a share of the clip's width. Rigid resin snaps if it bends as far. */
+export const CLIP_FOR = { fdm: { grip: 0.1 }, flex: { grip: 0.1 }, rigid: { grip: 0.055 } };
+
+/** All the numbers of a clip key: `k.width` × `k.length` (thickness) × `k.depth` (into each part), and its fit. */
+export function clipDims(o, k) {
+  if (k.fit) o = { ...o, ...k.fit };
+  const w = Math.max(k.width, 3), s = w / 6, t = Math.max(k.length, 1.5), l = Math.max(k.depth, 7 * s + 0.5);
+  const gap = Math.min(Math.max(o.clipGap ?? 0.2, 0), 1);
+  const grip = Math.min(o.clipGrip > 0 ? o.clipGrip : w * (CLIP_FOR[o.clipFor] || CLIP_FOR.fdm).grip, 0.12 * w);
+  // the arms are pinched in behind the barbs by `rec`; the middle always keeps room for them to bend into
+  const rec = Math.min(grip + gap, w / 2 - 1.3 * s - 0.2 * s);
+  return { w, s, t, l, gap, grip: Math.max(rec - gap, 0), rec, arm: 1.3 * s, sw: w + 2 * gap, st: t + 2 * gap, sl: l + gap };
+}
+/** Outline of the clip, [across, along], with a window in the middle when there is room for one. */
+function clipOutline(D) {
+  const { s, l, rec, arm } = D, h = D.w / 2;
+  const q = [[h, l - 6 * s], [h - rec, l - 4.5 * s], [h - rec, l - 3.5 * s], [h, l - 2.35 * s], [h, l - 1.35 * s], [h - 0.92 * s, l],
+    [h - 2 * s, l - 0.72 * s], [h - arm, l - 1.71 * s], [h - arm, l - 1.96 * s], [h - rec - arm, l - 3.1 * s], [h - rec - arm, l - 4.83 * s], [h - arm, l - 6.33 * s]];
+  const top = [...q, ...q.slice().reverse().map(([x, y]) => [-x, y])];
+  const win = l - 7.57 * s, x = h - arm;
+  return { outer: [...top, ...top.map(([a, b]) => [-a, -b])], holes: win > 0.6 * s ? [[[-x, -win], [-x, win], [x, win], [x, -win]]] : [] };
+}
+/** Outline of one socket. It is the clip grown by the gap, with the neck a touch nearer the cut so the clip pulls the parts together. */
+function socketOutline(D, back = 0.5) {
+  const { s, l, rec, gap } = D, h = D.w / 2 + gap, z = l - 0.75 * gap;
+  const q = [[h, -back], [h, z - 6 * s], [h - rec, z - 4.5 * s], [h - rec, z - 3.5 * s], [h, z - 2.35 * s], [h, l - 1.35 * s], [h - 0.92 * s, l + gap]];
+  return { outer: [...q, ...q.slice().reverse().map(([x, y]) => [-x, y])], holes: [] };
+}
+function clipSolid(o, k) {
+  const D = clipDims(o, k), a = AX[o.axis], [pi, qi] = inPlaneAxes(o.axis), n0 = o.pos || 0;
+  const ang = ((o.turn || 0) * Math.PI) / 180, c = Math.cos(ang), s = Math.sin(ang);
+  const put = (outline, thick, flip) => {
+    const f = islandPrismSoup('z', outline, -thick / 2, thick / 2);
+    for (let i = 0; i < f.length; i += 3) {
+      const x = f[i] * flip, n = f[i + 1] * flip, y = -f[i + 2];
+      f[i + pi] = k.u + x * c - y * s; f[i + qi] = k.v + x * s + y * c; f[i + a] = n0 + n;
+    }
+    return f;
+  };
+  const none = new Float32Array(0), sock = socketOutline(D);
+  return { small: none, big: none, dir: k.side === 'lower' ? 1 : -1, holeHi: put(sock, D.st, 1), holeLo: put(sock, D.st, -1), clip: put(clipOutline(D), D.t, 1) };
+}
+
+/** Lay clips flat (they snap along the layers when printed standing up), side by side on one small plate. */
+export function layClips(soups) {
+  const flat = soups.map((soup) => {
+    const N = [], v = (i) => new THREE.Vector3(soup[i], soup[i + 1], soup[i + 2]);
+    const P = [];
+    for (let i = 0; i < soup.length; i += 9) {
+      const A = v(i), B = v(i + 3), C = v(i + 6), n = B.clone().sub(A).cross(C.clone().sub(A)), area = n.length();
+      P.push(A, B, C);
+      if (area < 1e-9) continue;
+      n.divideScalar(area);
+      const same = N.find((x) => x.n.dot(n) > 0.9999);
+      if (same) same.area += area; else N.push({ n, area });
+    }
+    // a clip is one outline with a thickness: the way through it is the only direction every other face is parallel or square to
+    const skew = (d) => N.reduce((sum, x) => { const c = Math.abs(d.dot(x.n)); return sum + x.area * Math.min(c, 1 - c); }, 0);
+    const down = N.map((x) => ({ n: x.n, skew: skew(x.n) })).sort((x, y) => x.skew - y.skew)[0].n;
+    const turn = new THREE.Quaternion().setFromUnitVectors(down, new THREE.Vector3(0, 0, -1));
+    for (const p of P) p.applyQuaternion(turn);
+    let best = null; // turned so it takes the least room, long side along Y
+    for (let i = 0; i < P.length; i++) {
+      const j = i % 3 === 2 ? i - 2 : i + 1, dx = P[j].x - P[i].x, dy = P[j].y - P[i].y, d = Math.hypot(dx, dy);
+      if (d < 0.5) continue;
+      const c = dx / d, s = dy / d;
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const p of P) { const x = p.x * c + p.y * s, y = p.y * c - p.x * s; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+      const w = x1 - x0, h = y1 - y0;
+      if (!best || w * h < best.area - 1e-6) best = { area: w * h, a: Math.atan2(s, c) + (w > h ? Math.PI / 2 : 0) };
+    }
+    const m = new THREE.Matrix4().makeRotationZ(-(best?.a || 0)), box = new THREE.Box3();
+    for (const p of P) box.expandByPoint(p.applyMatrix4(m));
+    return { P, box, size: box.getSize(new THREE.Vector3()) };
+  }).sort((x, y) => y.size.y - x.size.y);
+  const wide = Math.max(60, Math.sqrt(flat.reduce((n, f) => n + (f.size.x + 3) * (f.size.y + 3), 0)) * 1.3), out = [];
+  let x = 0, y = 0, row = 0;
+  for (const f of flat) {
+    if (x > 0 && x + f.size.x > wide) { x = 0; y += row + 3; row = 0; }
+    for (const p of f.P) out.push(p.x - f.box.min.x + x, p.y - f.box.min.y + y, p.z - f.box.min.z);
+    x += f.size.x + 3; row = Math.max(row, f.size.y);
+  }
+  return new Float32Array(out);
+}
+
+export const CLIP_TEST_GAPS = [0.1, 0.2, 0.3, 0.4];
+/** A small fit test: two equal blocks with one socket per gap (marked with 1 to 4 dimples) and a clip for each. */
+export async function clipTest(o, k) {
+  const wasm = await getManifold(), D = clipDims(o, k), own = [], keep = (m) => { own.push(m); return m; };
+  try {
+    const pitch = D.w + 0.8 + 5, deep = D.t + 0.8 + 5, high = D.l + 3.5, wide = pitch * CLIP_TEST_GAPS.length, clips = [];
+    let block = keep(keep(wasm.Manifold.cube([wide, deep, high], false)).translate([0, -deep / 2, 0]));
+    CLIP_TEST_GAPS.forEach((gap, i) => {
+      const u = pitch * (i + 0.5), key = { ...k, u, v: 0, fit: { ...k.fit, clipGap: gap, clipGrip: D.grip, turn: 0, pos: 0 } };
+      // the same clip goes in every socket: only the socket's gap changes, and its neck with it
+      const mine = clipSolid({ ...o, axis: 'z', pos: 0 }, { ...key, fit: { ...key.fit, clipGap: D.gap } });
+      const G = clipDims({ ...o }, key), sock = socketOutline({ ...G, rec: D.rec });
+      const f = islandPrismSoup('z', sock, -G.st / 2, G.st / 2);
+      for (let j = 0; j < f.length; j += 3) { const n = f[j + 1], y = -f[j + 2]; f[j] += u; f[j + 1] = y; f[j + 2] = n; }
+      block = keep(block.subtract(keep(soupToManifold(wasm, f))));
+      for (let d = 0; d <= i; d++) block = keep(block.subtract(keep(keep(wasm.Manifold.sphere(0.8, 24)).translate([u + (d - i / 2) * 2.1, -deep / 2, high - 3]))));
+      clips.push(mine.clip);
+    });
+    const up = keep(keep(block.rotate([180, 0, 0])).translate([0, 0, high])); // sockets face up, so no supports end up in them
+    const two = keep(up.translate([0, deep + 4, 0]));
+    return { blocks: manifoldToSoup(keep(wasm.Manifold.compose([up, two]))), clips };
+  } finally { for (const m of own) { try { m.delete(); } catch { /* already gone */ } } }
 }
 
 /**

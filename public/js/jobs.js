@@ -6,6 +6,7 @@ import * as joint from './joint.js';
 import * as repair from './repair.js';
 import { hollowPiece } from './hollow.js';
 import * as seam from './seam.js';
+import { makeClothes } from './clothes.js';
 
 /** A ready-made model: joined-up mesh, its check, and how many loose pieces each part has. */
 function ready(g, soups) {
@@ -56,6 +57,7 @@ export const JOBS = {
   },
   planSeams: async (say, soup, ...a) => seam.planSeams(await ready4seam(soup), ...a),
   hideCut: async (say, soup, ...a) => seam.hideCut(await ready4seam(soup), ...a, say),
+  makeClothes: (say, ...a) => makeClothes(...a, say),
   hollowPiece: (say, ...a) => hollowPiece(...a, say),
   thicken: (say, soup, minT) => thin.thickenAndMeasure(soup, null, minT),
 };

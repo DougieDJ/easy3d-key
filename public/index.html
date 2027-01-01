@@ -142,6 +142,7 @@
         <button data-tab="lego">Lego</button>
         <button data-tab="joints">Joints</button>
         <button data-tab="hollow">Hollow</button>
+        <button data-tab="clothes">Clothes</button>
         <button data-tab="print">Printable check</button>
       </div>
 
@@ -511,7 +512,7 @@
       </div>
 
       <div id="tabJoints" hidden>
-        <p class="hint small" style="margin:0 0 8px">Poseable joints for rigid resin, held by a screw and nut: tighten it to hold a pose, loosen it to move. A <b>ball joint</b> turns every way (a hip, a shoulder). A <b>hinge</b> only bends one way and back, like a door, with the bolt as its pin (a knee, an elbow, a wing). A <b>tube hinge</b> bends the same way but is round, so it sits neatly in a round arm or leg, with the nut and bolt head on the outside. The halves come out as part of the limbs, or print on their own and glue into pockets (<b>Pieces</b>); each joint in the list says which. Set the model to its real size first: the screws are real millimetres.</p>
+        <p class="hint small" style="margin:0 0 8px">Poseable joints for rigid resin. A <b>ball joint</b> turns every way (a hip, a shoulder): on a glued metal rod, with no screw at all (<b>3-joint ball</b>), or on a screw and nut you tighten to hold a pose. A <b>hinge</b> only bends one way and back, like a door, with the bolt as its pin (a knee, an elbow, a wing). A <b>tube hinge</b> bends the same way but is round, so it sits neatly in a round arm or leg, with the nut and bolt head on the outside. The halves come out as part of the limbs, or print on their own and glue into pockets (<b>Pieces</b>); each joint in the list says which. Set the model to its real size first: the screws are real millimetres.</p>
         <div class="row wrap">
           <button class="btn sm primary" id="jtAdd" title="Then click the limb where it should bend (a hip, an ankle). The joint sits in the middle of the limb there, sized to fit it.">+ Ball joint: click a limb</button>
           <button class="btn sm primary" id="jtAddHinge" title="Then click the limb where it should bend (a knee, an elbow, a wing). The hinge sits in the middle of the limb there, sized to fit it.">+ Hinge: click a limb</button>
@@ -526,18 +527,37 @@
                 <option value="printed">Printed pin</option>
               </select>
             </label>
-            <label title="How much of the hinge width the middle part (the tongue) takes; the two outer walls of the fork share the rest. 50 = the middle is as thick as both walls together. 33 = the middle and each wall are the same thickness. Lower it for thicker walls.">Middle part (% of width) <input type="number" id="jtMid" step="1" min="15" max="80"></label>
+            <label title="How much of the hinge width the tongue (the knuckles in the middle) takes in all; the fork's walls share the rest. With 2 + 1 knuckles: 50 = the middle is as thick as both walls together, 33 = the middle and each wall are the same thickness. Lower it for thicker walls.">Middle part (% of width) <input type="number" id="jtMid" step="1" min="15" max="80"></label>
+          </div>
+          <div class="row2" data-k="hinge tube">
+            <label title="The first number is the fork's knuckles (blue), the second the tongue's that sit in between them (orange). 2 + 1 is the simplest and has the thickest knuckles. More knuckles are sturdier sideways and grip better, but each one is thinner.">Knuckles
+              <select id="jtForkN">
+                <option value="2">2 with 1 between (3 in all)</option>
+                <option value="3">3 with 2 between (5 in all)</option>
+                <option value="4">4 with 3 between (7 in all)</option>
+                <option value="5">5 with 4 between (9 in all)</option>
+                <option value="6">6 with 5 between (11 in all)</option>
+              </select>
+            </label>
           </div>
           <div class="row2" data-k="hinge tube" id="jtPinRows">
             <label title="How thick the printed pin is. Leave empty to size it to the knuckle.">Pin across (mm) <input type="number" id="jtPinD" step="0.5" min="1" max="30" placeholder="auto"></label>
             <label title="Gap round the pin in the middle part. Smaller is stiffer and holds a pose (0.05 for resin); bigger turns freely (0.2).">Pin fit in the middle (mm) <input type="number" id="jtPinFit" step="0.05" min="0" max="1"></label>
           </div>
           <div class="row2">
-            <label data-k="ball" title="Slide-in: the ball slides into a forked socket and the screw holds it there, so nothing but the screw and nut is loose. Two cups: the ball is clamped between two equal cups, strongest grip. One cup + washer: the ball sits in one cup and a small domed washer goes under the screw head, slimmer on the head side.">Style
+            <label data-k="ball" title="Slide-in: the ball slides into a forked socket and a glued metal rod (or a screw and nut) holds it there. 3-joint ball: no rod and no screw; two printed halves close round the ball and are glued into the limb. Open front: the halves grip the ball from two sides, so it swings freely the other way. Ring: the halves sit in a round cup, so it tilts the same amount every way. Two cups: the ball is clamped between two equal cups, strongest grip. One cup + washer: the ball sits in one cup and a small domed washer goes under the screw head, slimmer on the head side.">Style
               <select id="jtStyle">
                 <option value="slide">Slide-in</option>
+                <option value="clamp">3-joint ball, open front (no screw)</option>
+                <option value="ring">3-joint ball, ring (no screw)</option>
                 <option value="two">Two cups</option>
                 <option value="one">One cup + washer</option>
+              </select>
+            </label>
+            <label id="jtHoldLabel" title="Metal rod: a piece of rod, wire or a drill bit goes through both walls and the ball. Glue it in the walls only, and leave it loose in the ball. Best below M5, where the nut and head of a screw crack rigid resin. Screw and nut: for bigger joints, tighten it to make the joint stiffer.">Turns on
+              <select id="jtHold">
+                <option value="rod">Metal rod, glued in</option>
+                <option value="bolt">Screw and nut</option>
               </select>
             </label>
             <label id="jtHeadLabel" title="The screw you will use. No head (a grub screw or a bit of threaded rod) gets a nut pocket on both ends.">Screw head
@@ -565,8 +585,12 @@
               <select id="jtScrew"></select>
             </label>
           </div>
+          <div class="row2" data-k="ball" id="jtWallRow">
+            <label id="jtRodLabel" title="How thick your rod, wire or drill bit is. The hole in the socket is 0.1 mm wider, for glue, and the one in the ball 0.2 mm, so it turns. Leave empty to size it to the ball.">Rod across (mm) <input type="number" id="jtRodD" step="0.1" min="0.3" max="12" placeholder="auto"></label>
+            <label title="How thick the socket's outer wall is round the ball. Thicker is stronger in rigid resin, but the ball gets smaller to fit the same limb. Leave empty to size it to the ball.">Outer wall (mm) <input type="number" id="jtWall" step="0.1" min="0.6" max="15" placeholder="auto"></label>
+          </div>
           <div class="row2" data-k="ball">
-            <label title="How far the ball tilts sideways on the screw, each way. More tilt needs a wider hole through the ball.">Side tilt (± °) <input type="number" id="jtFlare" step="1" min="0" max="35"></label>
+            <label id="jtFlareLabel" title="How far the ball tilts sideways on the screw or rod, each way. More tilt needs a wider hole through the ball.">Side tilt (± °) <input type="number" id="jtFlare" step="1" min="0" max="35"></label>
             <label title="How far the limbs can bend at the joint before they touch, each way. A V-shaped gap is cut between them for this; more bend makes the gap wider.">Bend (± °) <input type="number" id="jtBend" step="5" min="0" max="80"></label>
           </div>
           <div class="row2" data-k="hinge">
@@ -580,7 +604,7 @@
             <label title="How far this piece's tail goes into its limb"><span id="jtTailALabel">Socket tail (mm)</span> <input type="number" id="jtTailA" step="0.5" min="1"></label>
             <label title="How far this piece's tail goes into its limb"><span id="jtTailBLabel">Ball tail (mm)</span> <input type="number" id="jtTailB" step="0.5" min="1"></label>
           </div>
-          <div class="row2">
+          <div class="row2" id="jtFlipRow">
             <label title="Which way the screw head faces">Head on
               <select id="jtFlip">
                 <option value="0">This side</option>
@@ -631,6 +655,17 @@
               <button class="btn sm" id="jtTiltBack" title="Point the joint along the limb again, the way the click found it">Reset tilt</button>
             </div>
           </details>
+          <details class="fold" id="jtReachBox" open>
+            <summary>Cut reach <span class="hint">mm from the middle of the joint</span></summary>
+            <div class="row2">
+              <label title="How far out from the middle the limb is cut through, so it comes apart and can bend. Made just bigger than the limb for you; make it smaller if the cut reaches something next to the limb. The screw holes below don't change with it.">Limb cut <input type="number" id="jtReach" step="0.5" min="1"></label>
+            </div>
+            <div class="row2" id="jtHoleRow">
+              <label id="jtHeadReachLabel"><span>Hole to the screw head</span> <input type="number" id="jtHeadReach" step="0.5" min="0"></label>
+              <label id="jtNutReachLabel"><span>Hole to the nut</span> <input type="number" id="jtNutReach" step="0.5" min="0"></label>
+            </div>
+            <p class="hint small" id="jtHoleTxt" style="margin:4px 0 0"></p>
+          </details>
           <details class="fold" id="jtFitBox">
             <summary>Fit <span class="hint">gaps in mm</span></summary>
             <div class="row2">
@@ -638,8 +673,8 @@
               <label id="jtSplitLabel" title="Between the two cups (or the cup and the washer), so tightening the screw closes them on the ball"><span>Between cups</span> <input type="number" id="jtSplit" step="0.05" min="0.05" max="1"></label>
             </div>
             <div class="row2">
+              <label id="jtSnugLabel" title="Around the two halves in their pocket, each side. The pocket narrows, so pushing the halves in closes them on the ball: smaller grips the ball sooner (stiffer), bigger goes in further. If your prints come out fat, raise it a little.">Halves in pocket <input type="number" id="jtSnug" step="0.01" min="0" max="0.3"></label>
               <label title="Around each tail in its pocket, room for glue. 0.1 to 0.15 is snug for resin.">Tail in pocket <input type="number" id="jtFit" step="0.05" min="0" max="1"></label>
-              <label title="How far out from the middle the limb is cut through. Made just bigger than the limb for you; make it smaller if the cut reaches something next to the limb.">Cut reach <input type="number" id="jtReach" step="0.5" min="1"></label>
             </div>
           </details>
           <div class="row wrap">
@@ -655,7 +690,7 @@
           <button class="btn sm primary" id="jtCut" disabled>Cut the joint</button>
           <button class="btn sm" id="jtUndo" disabled>Undo</button>
         </div>
-        <p class="hint small" style="margin-top:8px" data-k="hinge">Blue = the fork (two outer knuckles, its tail goes into one limb), orange = the tongue (the middle knuckle, its tail goes into the other limb), grey = the bolt (not printed) or yellow = the printed pin, pink = what is cut out of the limbs. To put it together: glue each tail into its pocket, line the knuckles up, push the bolt in through the hole in the side of the limb, drop the nut into its hex pocket from the other side and tighten until the hinge holds a pose. A printed pin goes in from the head side; put a dab of glue on its tip so it stays in the far wall. A piece set to Merge is already part of its limb: no tail to glue.</p>
+        <p class="hint small" style="margin-top:8px" data-k="hinge">Blue = the fork (the outer knuckles, its tail goes into one limb), orange = the tongue (the knuckles in between, its tail goes into the other limb), grey = the bolt (not printed) or yellow = the printed pin, pink = what is cut out of the limbs. To put it together: glue each tail into its pocket, line the knuckles up, push the bolt in through the hole in the side of the limb, drop the nut into its hex pocket from the other side and tighten until the hinge holds a pose. A printed pin goes in from the head side; put a dab of glue on its tip so it stays in the far wall. A piece set to Merge is already part of its limb: no tail to glue.</p>
         <p class="hint small" style="margin-top:8px" data-k="tube">Blue = the fork, orange = the tongue, grey = the bolt and nut (not printed) or yellow = the printed pin, pink = what is cut out of the limbs. Both halves are part of their limbs, so to put it together: slide the tongue into the fork, push the bolt through from the side, put the nut on the other end and tighten until the hinge holds a pose. If you set a piece to Separate, glue its round tail into its pocket first.</p>
         <p class="hint small" style="margin-top:8px" data-k="ball" id="jtBallHint"></p>
       </div>
@@ -728,6 +763,7 @@
               <option value="dovetail">Dovetail (slides in from the side, e.g. wheels)</option>
               <option value="plug">Plug &amp; socket: whole outline, straight then cone (neck into shoulder, ankle into shoe)</option>
               <option value="rod">Rod: a plain round pin, or just a hole for your own rod (keeps parts lined up, can still turn)</option>
+              <option value="clip">FDM clip: a loose snap clip, with a socket in both parts (resin figures)</option>
               <option value="flat">Flat cut: no key at all (glue on later, or mix with other materials)</option>
             </select>
           </label>
@@ -743,6 +779,39 @@
               </select>
             </label>
           </div>
+        </div>
+        <div id="clipRows" hidden>
+          <p class="hint small" style="margin:0 0 6px">Both parts get a socket, and a separate springy clip snaps into the two of them. Print the parts in resin and the clips on an FDM printer, so they can bend. The clips land in the Parts box, hidden, and the export puts them flat on one small plate.</p>
+          <div class="row2">
+            <label title="Automatic picks the biggest clip that fits with at least 1 mm of material around its socket. Type a width, thickness or depth above for your own size.">Clip size
+              <select id="kClipSize">
+                <option value="auto">Automatic</option>
+                <option value="large">Large (9 × 6, 32 long)</option>
+                <option value="long">Long (6 × 4, 25.6 long)</option>
+                <option value="standard">Standard (6 × 4, 21.6 long)</option>
+                <option value="short">Short (6 × 4, 17.6 long)</option>
+                <option value="small">Small (4.5 × 3.2, 19.6 long)</option>
+                <option value="mini">Mini (3.6 × 2.6, 13 long)</option>
+                <option value="custom">My own size</option>
+              </select>
+            </label>
+            <label title="Rigid resin snaps if it bends too far, so its clip grips less. It also exports with the resin parts.">Print the clip in
+              <select id="kClipFor">
+                <option value="fdm">FDM (PETG, TPU…)</option>
+                <option value="flex">Flexible resin</option>
+                <option value="rigid">Rigid resin (lighter grip)</option>
+              </select>
+            </label>
+          </div>
+          <div class="row2">
+            <label title="Space between the clip and its socket on every side. Print the fit test to find the best one for your printers.">Gap on each side (mm) <input type="number" id="kClipGap" step="0.05" min="0" max="1" value="0.2"></label>
+            <label title="How far each arm bends on the way in. More holds tighter, but is harder to push in and can break. Empty = automatic.">Grip (mm) <input type="number" id="kClipGrip" step="0.05" min="0.05" placeholder="auto"></label>
+          </div>
+          <div class="row2">
+            <label title="Turns the clip in the cut. Empty = automatic: the way round with the most material beside it.">Turned (°) <input type="number" id="kClipTurn" step="5" min="-180" max="180" placeholder="auto"></label>
+            <label title="Two blocks with sockets at four gaps, and four clips. Uses the clip size and material above.">Fit test <button class="btn sm" id="kClipTest" type="button">Save test (.zip)</button></label>
+          </div>
+          <p class="hint small" id="kClipNote" style="margin:4px 0 0"></p>
         </div>
         <div id="flatRows" hidden>
           <p class="hint small" style="margin:0">A clean flat cut with no key and no socket: the parts just sit flat against each other. Use it when you will glue them, or want to take the part on and off for measuring, or only 3D print one portion. Every piece the plane crosses gets cut, unless you untick it under <b>Pieces to cut</b>.</p>
@@ -833,6 +902,63 @@
         </div>
         <div class="hint small" id="hoNote" style="margin-top:8px;white-space:pre-line"></div>
         <p class="hint small" style="margin:8px 0 0"><b>Resin needs a way out.</b> A closed space stays full of liquid resin. Give each hollow space a drain hole or two, here (<b>Dowels &amp; nuts</b> tab, a 2 to 3 mm dowel hole through the wall) or in your slicer.</p>
+      </div>
+
+      <div id="tabClothes" hidden>
+        <p class="hint small" style="margin:0 0 8px">Turns clothes into thin shells that clip over the body, to print on an <b>FDM printer</b>. The outside stays as it is. Set the size first. Then tick the clothes (not the body) and press Make clip-on clothes.</p>
+        <ul id="clList" class="picks"></ul>
+        <label class="rng" title="1.2 mm is three lines of a 0.4 mm nozzle. Thinner bends easier, thicker is stronger.">Thickness of the clothes
+          <span class="rngv"><input type="range" id="clWall" min="0.8" max="3" step="0.1" value="1.2"><b id="clWallV"></b></span>
+        </label>
+        <label class="rng" title="Space between the clothes and the body.">Gap to the body
+          <span class="rngv"><input type="range" id="clGap" min="0.05" max="0.6" step="0.05" value="0.2"><b id="clGapV"></b></span>
+        </label>
+        <label class="rng">Split into
+          <select id="clSplit">
+            <option value="fr">Front and rear</option>
+            <option value="lr">Left and right</option>
+            <option value="none">Don’t split</option>
+          </select>
+        </label>
+        <div id="clPlane">
+          <label class="rng" title="The blue plane on the model. It should run through the side seams.">Move the split
+            <span class="rngv"><input type="range" id="clMove" min="-45" max="45" step="1" value="0"><b id="clMoveV"></b></span>
+          </label>
+          <label class="rng">Tilt the split
+            <span class="rngv"><input type="range" id="clTilt" min="-60" max="60" step="1" value="0"><b id="clTiltV"></b></span>
+          </label>
+          <label class="rng">Turn the split
+            <span class="rngv"><input type="range" id="clTurn" min="-60" max="60" step="1" value="0"><b id="clTurnV"></b></span>
+          </label>
+        </div>
+        <label class="rng" title="Small pegs inside the clothes that click into holes in the body.">Pegs in each shell
+          <span class="rngv"><input type="range" id="clPegs" min="0" max="8" step="1" value="4"><b id="clPegsV"></b></span>
+        </label>
+        <div id="clPegBox">
+          <label class="rng" title="How wide each peg is at its foot. A 0.4 mm nozzle prints pegs from about 1.2 mm cleanly.">Peg width
+            <span class="rngv"><input type="range" id="clPegW" min="1" max="5" step="0.1" value="2.8"><b id="clPegWV"></b></span>
+          </label>
+          <label class="rng" title="How far each peg sticks out of the inside of the clothes. Shorter goes on and off more easily, longer holds tighter.">Peg length
+            <span class="rngv"><input type="range" id="clPegL" min="0.3" max="3" step="0.1" value="0.5"><b id="clPegLV"></b></span>
+          </label>
+          <label class="rng" title="Room between a peg and its hole, on each side. Less holds tighter; under about 0.08 mm the pegs may not go in at all.">Room around each peg
+            <span class="rngv"><input type="range" id="clPegG" min="0.04" max="0.3" step="0.02" value="0.16"><b id="clPegGV"></b></span>
+          </label>
+          <label class="rng" title="Rounded pegs slide in and out. A sharp edge holds tighter, but can catch or snap in rigid resin.">Peg edge
+            <select id="clPegEdge">
+              <option value="round">Rounded edge</option>
+              <option value="dome">Round all over</option>
+              <option value="taper">Tapered, sharp edge</option>
+            </select>
+          </label>
+          <p class="hint small" id="clPegNote" style="margin:0 0 8px"></p>
+        </div>
+        <label class="chk" title="Tick this when the body has a hole or is cut away where the clothes cover it."><input type="checkbox" id="clFill"> The body is missing under the clothes: fill it in</label>
+        <div class="row wrap" style="margin-top:8px">
+          <button class="btn primary" id="clGo" disabled>Make clip-on clothes</button>
+          <button class="btn sm" id="clUndo" disabled>Undo</button>
+        </div>
+        <div class="hint small" id="clNote" style="margin-top:8px;white-space:pre-line"></div>
       </div>
 
       <div id="tabPrint" hidden>

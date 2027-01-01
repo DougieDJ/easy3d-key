@@ -6,6 +6,7 @@ import * as joint from './joint.js';
 import * as repair from './repair.js';
 import * as hollow from './hollow.js';
 import * as seam from './seam.js';
+import * as clothes from './clothes.js';
 import { pack, unpack } from './wire.js';
 
 export const REMOTE = !/^(localhost|.*\.localhost|127\.\d+\.\d+\.\d+|\[::1\])$/i.test(location.hostname);
@@ -70,6 +71,7 @@ export const hideCut = (mesh, M, o, keys, say) => (REMOTE ? ask('hideCut', [mesh
 export const takeWeaponOut = (soup, o, say) => (REMOTE ? ask('takeWeaponOut', [soup, o], say) : geo.takeWeaponOut(soup, o, say));
 export const cutJoints = (parts, names, specs, say) => (REMOTE ? ask('cutJoints', [parts, names, specs], say) : joint.cutJoints(parts, names, specs, say));
 export const hollowPiece = (soup, wall, counts, say) => (REMOTE ? ask('hollowPiece', [soup, wall, counts], say) : hollow.hollowPiece(soup, wall, counts, say));
+export const makeClothes = (cloth, bodies, o, say) => (REMOTE ? ask('makeClothes', [cloth, bodies, o], say) : clothes.makeClothes(cloth, bodies, o, say));
 export const repairGeometry = async (g) => (REMOTE ? ask('repairGeometry', [g]) : repair.repairGeometry(g));
 export const rebuildSolid = (g, progress) => (REMOTE ? ask('rebuildSolid', [g], progress) : repair.rebuildSolid(g, progress));
 export const measureAll = (soups, say) => ask('measureAll', [soups], say);

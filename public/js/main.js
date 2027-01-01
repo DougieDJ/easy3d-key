@@ -41,6 +41,10 @@ Th.group.visible = false;
 const Ho = { wall: 1, sel: new Set(), made: new Map(), group: new THREE.Group(), working: false, note: '' };
 viewer.world.add(Ho.group);
 Ho.group.visible = false;
+// Clothes: which parts are ticked as clothes, and how their shells are made
+const Cl = { wall: 1.2, gap: 0.2, pegs: 4, pegWidth: 2.8, pegLength: 0.5, pegEdge: 'round', pegGap: 0.16, split: 'fr', move: 0, tilt: 0, turn: 0, fill: false, sel: new Set(), group: new THREE.Group(), working: false, note: '' };
+viewer.world.add(Cl.group);
+Cl.group.visible = false;
 
 const logos = new Logos({
   world: viewer.world,
@@ -274,7 +278,7 @@ const cleanBase = (n) => {
   return b || 'model';
 };
 function renderParts() {
-  hoRender();
+  hoRender(); clRender();
   const n = S.geometry ? geo.partCount(S.geometry) : 1;
   renderPartsDD();
   $('pParts').hidden = n < 2;
@@ -636,7 +640,7 @@ async function setModel(name, { soup, units, yUp, objects }) {
   S.partNames = null;
   S.hidden = [];
   S.group = false;
-  weaponReset(); hwReset(); jtReset(); hoReset();
+  weaponReset(); hwReset(); jtReset(); hoReset(); clReset();
   S.name = name;
   S.units = units;
   $('units').value = units;
@@ -1147,7 +1151,7 @@ function refreshUndo() {
   $('hwUndo').disabled = cropUndo.length === 0;
   $('jtUndo').disabled = cropUndo.length === 0;
   $('pUndo').disabled = cropUndo.length === 0;
-  $('hoUndo').disabled = cropUndo.length === 0;
+  $('hoUndo').disabled = $('clUndo').disabled = cropUndo.length === 0;
 }
 
 $('btnCropApply').addEventListener('click', async () => {
@@ -1370,7 +1374,7 @@ $('btnSplit').addEventListener('click', async () => {
 // object sitting on that plane; keys can be auto-placed per piece, added, dragged, resized, flipped and deleted.
 // The plane can be tilted: all key work happens in a local frame where the plane is z = 0 (x/y run across it), and results
 // are rotated back. `axis` + two tilt angles give the plane's normal; `pos` is its distance from the origin along it.
-const K = { off: new Set(), axis: 'z', tp: 0, tq: 0, pos: 0, style: 'cone', edge: 'inside', size: 0, sides: 6, stub: 40, straight: 50, rodMode: 'pin', wall: 2, angle: 15, clear: 1, slide: 'x', slideSign: 1, per: 1, hide: false, hDepth: 0, hReach: 0, hSide: 'auto', hWall: 0.8, manual: false, sel: null, frame: null, picking: false };
+const K = { off: new Set(), axis: 'z', tp: 0, tq: 0, pos: 0, style: 'cone', edge: 'inside', size: 0, sides: 6, stub: 40, straight: 50, rodMode: 'pin', wall: 2, angle: 15, clear: 1, slide: 'x', slideSign: 1, per: 1, hide: false, hDepth: 0, hReach: 0, hSide: 'auto', hWall: 0.8, clipSize: 'auto', clipFor: 'fdm', clipGap: 0.2, clipGrip: 0, turn: null, manual: false, sel: null, frame: null, picking: false };
 let keys = [];
 let keySeq = 0;
 let sec = null; // cross-section pieces at the plane
@@ -1442,6 +1446,7 @@ const toWorld = (u, v, z = 0) => new THREE.Vector3(u, v, z); // plane-frame poin
 
 const fillsPiece = (k) => k.style === 'plug' || k.style === 'flat' || (k.style === 'cone' && !k.size); // one per piece: it follows the whole outline
 function keySizeFor(r, style = K.style) {
+  if (style === 'clip') { const z = geo.CLIP_SIZES.standard; return { width: z.w, length: z.t, depth: z.l }; } // fitClip picks the real size
   if (style === 'rod') { const d = Math.round(Math.min(Math.max(r * 0.6, 3), 10) * 2) / 2; return { width: d, length: d, depth: Math.round(Math.min(Math.max(d * 1.5, 5), 15) * 2) / 2 }; }
   if (style === 'plug') { const d = Math.round(Math.min(Math.max(r * 1.2, 6), 25) * 2) / 2; return { width: d, length: d, depth: d }; }
   const width = Math.round(Math.min(Math.max(r * 0.9, 4), 30) * 2) / 2;
@@ -1449,7 +1454,7 @@ function keySizeFor(r, style = K.style) {
   return { width, length: Math.round(width * 1.25 * 2) / 2, depth };
 }
 /** The settings that belong to one key (it starts with the defaults, or a copy of the key it was added next to). */
-const FIT = ['style', 'edge', 'size', 'sides', 'stub', 'straight', 'rodMode', 'wall', 'angle', 'slide', 'slideSign', 'hide', 'hDepth', 'hReach', 'hSide', 'hWall'];
+const FIT = ['style', 'edge', 'size', 'sides', 'stub', 'straight', 'rodMode', 'wall', 'angle', 'slide', 'slideSign', 'hide', 'hDepth', 'hReach', 'hSide', 'hWall', 'clipSize', 'clipFor', 'clipGap', 'clipGrip', 'turn'];
 const fitOf = (src) => Object.fromEntries(FIT.map((p) => [p, src[p]]));
 function makeKey(u, v, r, side = 'lower', from = K) {
   return { id: ++keySeq, u, v, side, ...keySizeFor(from.style === 'cone' && from.size ? from.size / 2 : r, from.style), ...fitOf(from) };
@@ -1461,7 +1466,9 @@ const coneWall = (k) => (k.edge === 'outer' ? K.clear / 2 + 0.1 : k.wall);
 
 /** Keys for one piece of the cut, in its roomiest spot (null when it has no room). A flat cut has no key to fit, so any spot will do. */
 function placeKeysIn(isl) {
-  const pts = geo.placeInIsland(keyShape(isl), fillsPiece(K) ? 1 : K.per); // a cone with no size set fills its whole piece: one per piece
+  // two clips where there is plenty of room, so the parts can't turn on one
+  const pair = K.style === 'clip' && (K.per === 2 || (K.per === 1 && (geo.placeInIsland(isl, 1)[0]?.r ?? 0) >= 12)) ? geo.placePair(isl) : [];
+  const pts = pair.length ? pair : geo.placeInIsland(keyShape(isl), fillsPiece(K) ? 1 : K.per); // a cone with no size set fills its whole piece: one per piece
   if (!pts.length || (K.style !== 'flat' && pts[0].r < 2.5)) return null;
   return pts.map((p) => {
     // several keys share the piece: keep each one's footprint (about 0.72 × r) clear of its neighbours
@@ -1611,6 +1618,63 @@ function computeSection() {
   if (!K.manual) { currentPlan(); autoPlace(); }
 }
 
+// FDM clips: the biggest one that fits is found by measuring the model round the spot, on both sides of the cut.
+const CLIP_WALL = 1; // material wanted round a socket (mm)
+const CLIP_DIRS = 36, CLIP_STEP = 1.5;
+/** How far it is to the model's surface around the clip's axis, at every depth on both sides of the plane; 0 = already outside. */
+function clipRoom(k, z0) {
+  const key = [S.geometry.uuid, k.u, k.v, z0, ...K.frame.Minv.elements].join();
+  if (k.roomKey === key) return k.room;
+  const at = (u, v, z) => new THREE.Vector3(u, v, z).applyMatrix4(K.frame.Minv), rows = [];
+  const { ex, ey, n } = K.frame, tips = [];
+  for (const side of [-1, 1]) {
+    const up = castFrom(at(k.u, k.v, z0 + side * 0.05), n.clone().multiplyScalar(side));
+    tips.push(up?.inside ? up.dist : 0); // material straight ahead
+    for (let z = 0.25; z < 19; z += CLIP_STEP) {
+      const o = at(k.u, k.v, z0 + side * z), d = [];
+      for (let i = 0; i < CLIP_DIRS; i++) {
+        const a = (i / CLIP_DIRS) * Math.PI * 2, r = castFrom(o, ex.clone().multiplyScalar(Math.cos(a)).addScaledVector(ey, Math.sin(a)));
+        d.push(r?.inside ? r.dist : 0);
+      }
+      rows.push({ z, d });
+    }
+  }
+  k.roomKey = key;
+  return (k.room = { rows, tip: Math.min(...tips) });
+}
+/** The thinnest wall a clip's socket would have there (below 0: it breaks through the surface). */
+function clipWall(room, D, turn) {
+  let wall = room.tip - D.sl;
+  for (const { z, d } of room.rows) {
+    if (z > D.sl + CLIP_STEP) continue;
+    d.forEach((r, i) => {
+      const a = (i / CLIP_DIRS) * Math.PI * 2 - rad(turn), c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a));
+      wall = Math.min(wall, r - Math.min(c > 1e-6 ? D.sw / 2 / c : Infinity, s > 1e-6 ? D.st / 2 / s : Infinity));
+    });
+  }
+  return wall;
+}
+/** Give a clip its size, turn and wall. Whatever isn't set by hand is chosen here. */
+function fitClip(k) {
+  const room = clipRoom(k, keyZ(k)), turns = k.turn == null ? Array.from({ length: 12 }, (_, i) => i * 15) : [k.turn];
+  const best = (z) => {
+    const D = geo.clipDims(keyOpts(), { width: z.w, length: z.t, depth: z.l, fit: k.fit });
+    return turns.reduce((b, t) => { const wall = clipWall(room, D, t); return !b || (b.wall < 3 && wall > b.wall + 0.05) ? { wall, t } : b; }, null); // square to the plane's axes unless turning it gains needed wall
+  };
+  const Z = geo.CLIP_SIZES;
+  let z = k.clipSize === 'custom' ? { w: k.width, t: k.length, l: k.depth } : Z[k.clipSize], got;
+  if (!z) { // automatic
+    for (const id of ['large', 'standard', 'short', 'small', 'mini']) {
+      z = Z[id]; got = best(z);
+      if (got.wall >= (id === 'large' ? 8 : CLIP_WALL)) break; // the large one is for big statues only
+    }
+  } else got = best(z);
+  k.width = z.w; k.length = z.t; k.depth = z.l;
+  k.clipWall = got.wall; k.fit.turn = got.t;
+  k.tight = got.wall < CLIP_WALL;
+  k.reach = Math.hypot(k.width, k.length) / 2;
+}
+
 /** Which piece a key sits in, how far its socket must open to reach the edge, and whether it fits there. */
 function deriveKey(k) {
   k.isl = sec ? sec.islands.findIndex((i) => geo.inIsland(keyShape(i, k), k.u, k.v)) : -1;
@@ -1626,7 +1690,8 @@ function deriveKey(k) {
   k.tight = false;
   k.poly = null;
   k.reach = Math.hypot(k.width, k.length) / 2;
-  k.fit = { style: k.style, sides: k.sides, stub: k.stub / 100, straight: (k.straight ?? 50) / 100, rodMode: k.rodMode || 'pin', wall: k.wall, angle: k.angle, slide: localSlide(k), slideSign: k.slideSign };
+  k.fit = { style: k.style, sides: k.sides, stub: k.stub / 100, straight: (k.straight ?? 50) / 100, rodMode: k.rodMode || 'pin', wall: k.wall, angle: k.angle, slide: localSlide(k), slideSign: k.slideSign,
+    clipFor: k.clipFor, clipGap: k.clipGap, clipGrip: k.clipGrip, turn: k.turn || 0 };
   if (hid?.ok) k.fit.pos = hid.floor;
   k.shape = null;
   if (k.isl >= 0 && k.style === 'plug') {
@@ -1638,6 +1703,8 @@ function deriveKey(k) {
   } else if (k.isl >= 0 && k.style === 'rod') {
     k.length = k.width; k.reach = k.width / 2;
     k.tight = geo.edgeDistance(shape, k.u, k.v) < k.width / 2 + K.clear / 2 + 1; // under 1 mm of material left beside the hole
+  } else if (k.isl >= 0 && k.style === 'clip') {
+    fitClip(k);
   } else if (k.isl >= 0 && k.style === 'flat') {
     k.reach = Math.sqrt(shape.area / Math.PI);
   } else if (k.isl >= 0) {
@@ -1658,6 +1725,7 @@ function markClashes() {
       if ((fillsPiece(k) || fillsPiece(o)) && k.isl >= 0 && o.isl === k.isl) return true; // a cone with no size, or a plug, fills its whole piece
       if ((k.style === 'plug' || o.style === 'plug') && k.isl >= 0 && o.isl >= 0) return false; // different pieces never touch
       const d = Math.hypot(k.u - o.u, k.v - o.v);
+      if (k.style === 'clip' || o.style === 'clip') return d < k.reach + o.reach + 1;
       if (k.style === 'rod' && o.style === 'rod') return d < k.reach + o.reach + K.clear + 1;
       return k.style === 'cone' && o.style === 'cone' ? d < k.reach + o.reach + K.clear : d < (k.reach + o.reach) * 0.8 + K.clear;
     });
@@ -1754,6 +1822,12 @@ function drawKeys() {
       keysGroup.add(hb);
       keysGroup.add(new THREE.LineSegments(new THREE.EdgesGeometry(hg), new THREE.LineBasicMaterial({ color: 0xff9b9b })));
     }
+    if (sol.clip) { // the loose clip itself
+      const cg = geo.previewGeometry(sol.clip);
+      const body = new THREE.Mesh(cg, new THREE.MeshBasicMaterial({ color: colour, transparent: true, opacity: selected ? 0.9 : 0.7, depthWrite: false }));
+      body.userData.keyId = k.id;
+      keysGroup.add(body, new THREE.LineSegments(new THREE.EdgesGeometry(cg), new THREE.LineBasicMaterial({ color: selected ? 0xffffff : 0xc8ffd9 })));
+    }
     // pin marking the exact spot
     const r = Math.max(0.8, k.style === 'cone' || k.style === 'flat' ? (k.reach || 6) * 0.14 : Math.min(k.width, k.length) * 0.12);
     const pin = new THREE.Mesh(new THREE.SphereGeometry(r, 14, 10), new THREE.MeshBasicMaterial({ color: selected ? 0xffffff : colour, depthTest: false }));
@@ -1789,10 +1863,12 @@ function drawKeys() {
 const RODTXT = { pin: 'pin &amp; hole', hole2: 'hole in both', hole1: 'hole in one part' };
 const keyWarnHTML = (k) => k.style === 'plug' && k.thin ? '<span class="warn" title="This piece is too thin for a plug after the skin is kept: the joint would be fragile. Make the skin smaller, move the plane to a thicker spot, or use another key shape.">⚠ too thin</span>'
   : k.style === 'plug' && k.wallThin ? '<span class="warn" title="Less than 1.5 mm of skin is left around the plug: the wall of the other part will be fragile.">⚠ thin skin</span>'
+  : k.style === 'clip' && k.isl >= 0 && !k.clash && k.tight ? `<span class="warn" title="${k.clipWall < 0.3 ? 'The socket would break through the surface' : `Only ${f1(k.clipWall)} mm of material is left around the socket`}. Use a smaller clip, or move it to a thicker spot.">⚠ ${k.clipWall < 0.3 ? 'breaks through' : 'thin wall'}</span>`
   : canHide(k) && k.seam && !k.seam.ok ? '<span class="warn" title="No edge found to hide this cut behind: see Hide the cut, below">⚠ can’t hide</span>'
   : k.clash ? '<span class="warn" title="Too close to another key: they would cut into each other">⚠ overlaps</span>' : k.isl < 0 ? '<span class="warn" title="Outside the model: this key will be skipped">⚠ outside</span>' : k.tight ? '<span class="warn" title="Close to the edge of its piece: the key may be cut off">⚠ near edge</span>' : '';
-const keySizeTxt = (k) => k.style === 'flat' ? 'no key' : k.style === 'rod' ? `⌀${f1(k.width)} × ${f1(k.depth)}` : k.style === 'plug' ? `${f1(k.depth)} deep` : k.style === 'cone' ? `⌀${f1(k.reach * 2)} × ${f1(k.depth)}` : `${f1(k.width)}×${f1(k.length)}×${f1(k.depth)}`;
-const keyTagTxt = (k) => k.style === 'flat' ? 'flat cut' : k.style === 'rod' ? `rod, ${RODTXT[k.rodMode || 'pin']}` : k.style === 'plug' ? 'plug &amp; socket' : k.style === 'cone' ? `${k.sides}-side cone${k.edge === 'outer' ? ', outer' : ', inner'}` : k.style;
+const keySizeTxt = (k) => k.style === 'flat' ? 'no key' : k.style === 'clip' ? `${f1(k.width)}×${f1(k.length)}×${f1(k.depth * 2)}` : k.style === 'rod' ? `⌀${f1(k.width)} × ${f1(k.depth)}` : k.style === 'plug' ? `${f1(k.depth)} deep` : k.style === 'cone' ? `⌀${f1(k.reach * 2)} × ${f1(k.depth)}` : `${f1(k.width)}×${f1(k.length)}×${f1(k.depth)}`;
+const CLIPTXT = { fdm: 'FDM clip', flex: 'flexible resin clip', rigid: 'rigid resin clip' };
+const keyTagTxt = (k) => k.style === 'flat' ? 'flat cut' : k.style === 'clip' ? CLIPTXT[k.clipFor] : k.style === 'rod' ? `rod, ${RODTXT[k.rodMode || 'pin']}` : k.style === 'plug' ? 'plug &amp; socket' : k.style === 'cone' ? `${k.sides}-side cone${k.edge === 'outer' ? ', outer' : ', inner'}` : k.style;
 /** One row of a key list: click to pick it, × to delete it. */
 function keyRow(k, i, selected, onSelect, onDelete) {
   const li = document.createElement('li');
@@ -1851,6 +1927,10 @@ function renderKeyList() {
     if (k.style === 'flat') {
       $('keysInfo').textContent = 'a clean flat cut: no key, no socket';
       $('keysInfo2').textContent = '–';
+    } else if (k.style === 'clip') {
+      const D = geo.clipDims(keyOpts(), k);
+      $('keysInfo').textContent = `loose clip ${f1(D.w)} × ${f1(D.t)}, ${f1(D.l * 2)} long, arms ${f1(D.arm)} thick`;
+      $('keysInfo2').textContent = `${f1(D.sw)} × ${f1(D.st)}, ${f1(D.sl)} deep in each part`;
     } else if (k.style === 'rod') {
       const m = k.rodMode || 'pin', hw = f1(k.width + K.clear);
       const [a, b] = m === 'pin' ? [`⌀${f1(k.width)} round pin, ${f1(k.depth)} long, chamfered tip`, `⌀${hw} round hole, ${f1(k.depth + K.clear / 2)} deep`]
@@ -1868,7 +1948,7 @@ function renderKeyList() {
     $('keysInfo').textContent = k.style === 'peg'
       ? `${f1(d.base)} at base → ${f1(d.tip)} at tip, ${f1(k.length)} long, ${f1(k.depth)} deep`
       : `${f1(d.tip)} at tip, ${f1(d.base)} at base, ${f1(k.length)} long, ${f1(k.depth)} deep`;
-    if (!['cone', 'plug', 'rod', 'flat'].includes(k.style)) $('keysInfo2').textContent = `${f1((k.style === 'peg' ? d.base : d.tip) + K.clear)} wide, ${f1(k.length + K.clear)} long, ${f1(k.depth + K.clear / 2)} deep`;
+    if (!['cone', 'plug', 'rod', 'flat', 'clip'].includes(k.style)) $('keysInfo2').textContent = `${f1((k.style === 'peg' ? d.base : d.tip) + K.clear)} wide, ${f1(k.length + K.clear)} long, ${f1(k.depth + K.clear / 2)} deep`;
   } else { $('keysInfo').textContent = '–'; $('keysInfo2').textContent = '–'; }
   const ok = (P, k) => k.isl == null || keyLive(k, P === activeP ? K.off : P.off);
   const planeKeys = (P) => (P === activeP ? keys : P.keys).filter((k) => ok(P, k));
@@ -1978,6 +2058,17 @@ function renderPlaneList() {
   });
 }
 
+function syncClip(F) {
+  $('kClipSize').value = F.clipSize; $('kClipFor').value = F.clipFor;
+  for (const [id, v] of [['kClipGap', F.clipGap], ['kClipGrip', F.clipGrip || ''], ['kClipTurn', F.turn ?? '']]) if (document.activeElement !== $(id)) $(id).value = v;
+  const k = selKey(), sz = k || { ...keySizeFor(0, 'clip'), fit: fitOf(K) }, D = geo.clipDims(keyOpts(), { ...sz, fit: { ...sz.fit, clipGrip: 0 } });
+  $('kClipGrip').placeholder = `auto (${D.grip.toFixed(2)})`;
+  $('kClipTurn').placeholder = k?.fit ? `auto (${Math.round(k.fit.turn)})` : 'auto';
+  const thin = F.clipFor === 'fdm' && D.arm < 0.8;
+  const w = k && k.isl >= 0 && k.style === 'clip' ? k.clipWall : null;
+  $('kClipNote').textContent = [w == null ? '' : w < 0.3 ? '⚠ The socket breaks through the surface here. Pick a smaller clip or a thicker spot.' : w < CLIP_WALL ? `⚠ Only ${f1(w)} mm is left around the socket.` : `✓ At least ${f1(w)} mm of material around the socket.`,
+    thin ? `⚠ The arms are ${D.arm.toFixed(2)} mm thick: print them with a nozzle of 0.4 mm or smaller.` : ''].filter(Boolean).join(' ');
+}
 function syncKeysUI() {
   syncPlaneInputs();
   document.querySelectorAll('#kAxis button').forEach((x) => x.classList.toggle('on', x.dataset.axis === K.axis));
@@ -1988,17 +2079,18 @@ function syncKeysUI() {
   }
   const F = selKey() || K; // the Fit boxes show (and edit) the selected key
   sl.value = (F.slideSign > 0 ? '+' : '-') + F.slide;
-  const cone = F.style === 'cone', plug = F.style === 'plug', rod = F.style === 'rod', flat = F.style === 'flat';
+  const cone = F.style === 'cone', plug = F.style === 'plug', rod = F.style === 'rod', flat = F.style === 'flat', clip = F.style === 'clip';
   $('kSlideRow').hidden = F.style !== 'dovetail';
-  $('coneRows').hidden = !cone; $('plugRows').hidden = !plug; $('rodRows').hidden = !rod; $('flatRows').hidden = !flat;
-  $('kSizeRow').hidden = cone || plug || flat; $('kAngleLbl').hidden = cone || plug || rod || flat;
-  $('kLengthLbl').hidden = rod; $('kWidthTxt').textContent = rod ? 'Diameter (mm)' : 'Width (mm)';
-  $('kDepthRow').hidden = flat; $('kClearLbl').hidden = flat;
+  $('coneRows').hidden = !cone; $('plugRows').hidden = !plug; $('rodRows').hidden = !rod; $('flatRows').hidden = !flat; $('clipRows').hidden = !clip;
+  $('kSizeRow').hidden = cone || plug || flat; $('kAngleLbl').hidden = cone || plug || rod || flat || clip;
+  $('kLengthLbl').hidden = rod; $('kLengthLbl').firstChild.textContent = clip ? 'Thickness (mm) ' : 'Length (mm) '; $('kWidthTxt').textContent = rod ? 'Diameter (mm)' : 'Width (mm)';
+  $('kDepthRow').hidden = flat; $('kClearLbl').hidden = flat || clip;
   $('kRodMode').value = F.rodMode || 'pin';
   const holeOnly = rod && F.rodMode === 'hole1';
-  $('kDepthTxt').textContent = rod ? (F.rodMode === 'hole2' ? 'Hole depth in each part (mm)' : F.rodMode === 'hole1' ? 'Hole depth (mm)' : 'Pin length (mm)') : 'Depth (mm)';
+  $('kDepthTxt').textContent = rod ? (F.rodMode === 'hole2' ? 'Hole depth in each part (mm)' : F.rodMode === 'hole1' ? 'Hole depth (mm)' : 'Pin length (mm)') : clip ? 'Into each part (mm)' : 'Depth (mm)';
   $('kSideTxt').textContent = holeOnly ? 'Hole in' : rod && F.rodMode === 'hole2' ? 'Hole in' : 'Key on';
-  $('kSide').parentElement.hidden = rod && F.rodMode === 'hole2';
+  $('kSide').parentElement.hidden = clip || (rod && F.rodMode === 'hole2');
+  if (clip) syncClip(F);
   $('kClearTxt').textContent = rod ? 'Hole wider than the rod by (mm)' : 'Socket wider by (mm)';
   $('kPer').disabled = fillsPiece(F); $('kPer').title = flat ? 'A flat cut has no key: it just cuts every piece the plane crosses' : plug ? 'A plug follows the whole outline of its piece, so there is one per piece' : cone && !F.size ? 'A cone with no size set fills its whole piece, so there is one per piece. Give it a size to put several in one piece' : 'Keys per piece when auto-placing';
   $('kPStraight').value = F.straight; $('kPTip').value = F.stub; $('kPWall').value = F.wall;
@@ -2018,6 +2110,7 @@ function refreshKeys(recompute = false) {
   savePlane();
   drawKeys();       // also derives per-key info
   $('kHNote').textContent = hideNote();
+  if ((selKey() || K).style === 'clip') syncClip(selKey() || K);
   renderKeyList();
   renderPlaneList();
 }
@@ -2070,7 +2163,7 @@ let keepKeysOnce = false;
 function keysGeometryChanged() {
   if (keepKeysOnce) { keepKeysOnce = false; if (inCut()) { syncKeysUI(); refreshKeys(true); } return; } // same shape, just cleaned up: keep the keys
   keysStale = true;
-  if (inCut()) resetKeys(); else { sec = null; keys = []; planes = []; activeP = null; clearKeysGroup(); setSeeThrough(cutTab === 'hollow' && !!S.geometry); }
+  if (inCut()) resetKeys(); else { sec = null; keys = []; planes = []; activeP = null; clearKeysGroup(); setSeeThrough((cutTab === 'hollow' || cutTab === 'clothes') && !!S.geometry); }
   if (cutTab === 'print' && S.geometry) thCheck();
 }
 
@@ -2398,6 +2491,146 @@ $('hoGo').addEventListener('click', () => hoRun(Ho.wall));
 $('hoFill').addEventListener('click', () => hoRun(0));
 $('hoUndo').addEventListener('click', () => undo());
 
+// ------------------------------------------------------------------ clip-on clothes (thin shells for the FDM printer)
+const CL_SIDES = { fr: ['front', 'rear'], lr: ['left', 'right'] };
+const clMat = new THREE.MeshBasicMaterial({ color: 0x4aa3ff, side: THREE.DoubleSide, transparent: true, opacity: 0.3, depthWrite: false });
+const isClothes = (name) => /_fdm\d*$/.test(name);
+function clReset() { Cl.sel.clear(); Cl.note = ''; }
+/** The plane that parts a garment: n points to the front (or left) half. */
+function clSplit(soup) {
+  if (Cl.split === 'none') return null;
+  const b = geo.soupBox(soup), lr = Cl.split === 'lr';
+  const n = new THREE.Vector3(lr ? -1 : 0, lr ? 0 : -1, 0).applyAxisAngle(new THREE.Vector3(lr ? 0 : 1, lr ? 1 : 0, 0), rad(Cl.tilt)).applyAxisAngle(new THREE.Vector3(0, 0, 1), rad(Cl.turn));
+  const c = b.getCenter(new THREE.Vector3()), size = b.getSize(new THREE.Vector3());
+  c.addScaledVector(n, (Cl.move / 100) * (lr ? size.x : size.y));
+  return { n: n.toArray(), pos: n.dot(c), names: CL_SIDES[Cl.split], c, r: size.length() * 0.55 };
+}
+function clRender() {
+  const on = cutTab === 'clothes' && !!S.geometry;
+  Cl.group.visible = on;
+  if (Cl.soups && Cl.from !== S.geometry) Cl.soups = null;
+  if (!on) return;
+  setSeeThrough(true);
+  const names = visNames(), soups = Cl.soups ||= geo.partSoups(S.geometry);
+  Cl.from = S.geometry;
+  for (const n of Cl.sel) if (!names.includes(n)) Cl.sel.delete(n);
+  const ul = $('clList');
+  ul.innerHTML = '';
+  names.forEach((name, i) => {
+    const li = document.createElement('li'), made = isClothes(name);
+    li.className = Cl.sel.has(name) ? 'sel' : '';
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = Cl.sel.has(name); cb.disabled = made; cb.setAttribute('aria-label', name);
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = name;
+    const s = geo.soupBox(soups[i]).getSize(new THREE.Vector3()), sm = document.createElement('small');
+    sm.textContent = `${f1(s.x)} × ${f1(s.y)} × ${f1(s.z)} mm`;
+    nm.appendChild(sm);
+    const pc = document.createElement('span');
+    pc.className = 'pc' + (made ? ' ok' : ''); pc.textContent = made ? 'ready' : '';
+    li.append(cb, nm, pc);
+    if (!made) li.addEventListener('click', () => clTick(name));
+    ul.appendChild(li);
+  });
+  clDraw();
+}
+function clDraw() {
+  for (const c of Cl.group.children.slice()) { Cl.group.remove(c); c.geometry.dispose(); }
+  if (Cl.soups && S.geometry) visNames().forEach((name, i) => {
+    if (!Cl.sel.has(name)) return;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(Cl.soups[i], 3));
+    const m = new THREE.Mesh(g, thMatSel); m.raycast = () => {};
+    Cl.group.add(m);
+    const s = clSplit(Cl.soups[i]);
+    if (!s) return;
+    const p = new THREE.Mesh(new THREE.PlaneGeometry(2 * s.r, 2 * s.r), clMat); p.raycast = () => {};
+    p.position.copy(s.c); p.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3(...s.n));
+    Cl.group.add(p);
+  });
+  clButtons();
+  viewer.requestRender();
+}
+function clButtons() {
+  const n = Cl.sel.size, count = S.geometry ? visNames().length : 0;
+  $('clWallV').textContent = Cl.wall.toFixed(1) + ' mm';
+  $('clGapV').textContent = Cl.gap.toFixed(2) + ' mm';
+  $('clMoveV').textContent = Cl.move + '%'; $('clTiltV').textContent = Cl.tilt + '°'; $('clTurnV').textContent = Cl.turn + '°';
+  $('clPegsV').textContent = Cl.pegs || 'none';
+  $('clPegWV').textContent = Cl.pegWidth.toFixed(1) + ' mm'; $('clPegLV').textContent = Cl.pegLength.toFixed(1) + ' mm'; $('clPegGV').textContent = Cl.pegGap.toFixed(2) + ' mm';
+  $('clPegBox').hidden = !Cl.pegs;
+  const grip = Cl.pegLength - Cl.gap, short = Cl.pegs > 0 && grip < 0.05;
+  $('clPegNote').textContent = short ? 'Too short: these pegs don’t reach the body across the gap. Make them longer, or the gap smaller.'
+    : `Each peg goes ${grip.toFixed(2)} mm into the body.${grip < 0.15 ? ' That is very little: the clothes may fall off.' : Cl.pegEdge === 'dome' && Cl.pegLength < Cl.pegWidth * 0.35 ? ' Short, wide and round all over hardly holds: make them narrower or longer, or use the rounded edge.' : Cl.pegLength > 1.2 ? ' That grips hard in rigid resin: hard to take off, and pegs can snap.' : ''}`;
+  $('clPlane').hidden = Cl.split === 'none';
+  $('clGo').disabled = Cl.working || !n || n >= count || short;
+  $('clNote').textContent = [Cl.note,
+    count === 1 && !Cl.note ? 'This model is one part. The clothes have to be a part of their own: use Pick pieces when you open the file. Clothes that are melted into the body can’t be taken off here.' : '',
+    n && n >= count ? 'Leave the body unticked.' : '',
+    S.hidden.length ? 'Hidden parts are left alone. If the body is hidden, show it first.' : ''].filter(Boolean).join('\n');
+}
+function clTick(name) { if (!Cl.sel.delete(name)) Cl.sel.add(name); Cl.note = ''; clRender(); }
+function clClick(e) {
+  if (!S.mesh) return;
+  const rc = viewer.pickRay(e.clientX, e.clientY); rc.firstHitOnly = true;
+  const hit = rc.intersectObject(S.mesh, false)[0], name = hit && visNames()[S.geometry.attributes.part?.array[hit.face.a] ?? 0];
+  if (name && !isClothes(name)) clTick(name);
+}
+async function clRun() {
+  if (!S.geometry || Cl.working) return;
+  const todo = visNames().filter((n) => Cl.sel.has(n));
+  if (!todo.length) return;
+  Cl.working = true; clButtons();
+  busy('Making the clothes…');
+  await paint();
+  try {
+    const snap = snapshot(), tips = [], done = [];
+    let parts = geo.partSoups(S.geometry).map((soup, i) => ({ name: visNames()[i], soup }));
+    const isBody = (p) => !Cl.sel.has(p.name) && !isClothes(p.name);
+    for (const p of parts.filter(isBody)) { // the body has to be a closed solid
+      const g = geo.geometryFromSoup(p.soup.slice());
+      if (geo.analyze(g).watertight) continue;
+      busy(`Repairing ${p.name}…`); await paint();
+      const r = await heavy.repairGeometry(g);
+      if (!r.report.after.watertight) throw new Error(`${p.name} isn’t a closed solid. Press “Repair model” first`);
+      p.soup = geo.soupFromGeometry(r.geometry); tips.push(`${p.name} had small holes: repaired.`);
+    }
+    if (!parts.some(isBody)) throw new Error('leave the body unticked');
+    for (const name of todo) {
+      const say = async (m) => { busy(`${name}: ${m}…`); await paint(); };
+      const i = parts.findIndex((p) => p.name === name), split = clSplit(parts[i].soup), body = parts.filter(isBody);
+      let r;
+      try { r = await heavy.makeClothes(parts[i].soup, body.map((p) => p.soup), { wall: Cl.wall, gap: Cl.gap, fill: Cl.fill, split: split && { n: split.n, pos: split.pos, names: split.names }, pegs: Cl.pegs, peg: { width: Cl.pegWidth, length: Cl.pegLength, edge: Cl.pegEdge, gap: Cl.pegGap } }, say); }
+      catch (e) { throw new Error(`${name}: ${e.message || e}`); }
+      body.forEach((p, k) => { if (r.bodies[k]) p.soup = r.bodies[k]; });
+      const used = new Set(parts.map((p) => p.name).concat(S.hidden.map((h) => h.name)));
+      parts.splice(i, 1, ...r.pieces.map((p) => {
+        const base = `${name}${p.side ? '_' + p.side : ''}_fdm`; let nm = base;
+        for (let k = 2; used.has(nm); k++) nm = base + k;
+        used.add(nm); return { name: nm, soup: p.soup };
+      }));
+      done.push(`${name}: ${r.pieces.map((p) => `${p.side || 'one shell'}${p.pegs ? ` (${p.pegs} pegs)` : ''}`).join(' and ')}.`);
+      tips.push(...r.notes.map((t) => `${name}: ${t}`));
+    }
+    const tris = parts.reduce((n, p) => n + p.soup.length / 9, 0);
+    if (tris > 6e6) throw new Error(`the result would have ${(tris / 1e6).toFixed(1)} million triangles, more than this app can hold`);
+    pushUndo(snap);
+    try { await rebuildFromParts(parts.map((p) => p.soup), parts.map((p) => p.name)); }
+    catch (e) { cropUndo.pop(); refreshUndo(); throw e; }
+    S.cut = true;
+    Cl.sel.clear();
+    Cl.note = [`Done. ${done.join(' ')}`, ...tips, 'Export puts the clothes in the “fdm” folder. Hide a shell in the parts list to look at the body under it.'].join('\n');
+  } catch (e) {
+    console.error(e);
+    Cl.note = 'Not made: ' + (e.message || e);
+    toast(Cl.note, true, 9000);
+  } finally { Cl.working = false; busy(false); clRender(); }
+}
+for (const [id, key] of [['clWall', 'wall'], ['clGap', 'gap'], ['clMove', 'move'], ['clTilt', 'tilt'], ['clTurn', 'turn'], ['clPegs', 'pegs'], ['clPegW', 'pegWidth'], ['clPegL', 'pegLength'], ['clPegG', 'pegGap']]) $(id).addEventListener('input', () => { Cl[key] = parseFloat($(id).value); clDraw(); });
+$('clSplit').addEventListener('change', () => { Cl.split = $('clSplit').value; clDraw(); });
+$('clPegEdge').addEventListener('change', () => { Cl.pegEdge = $('clPegEdge').value; clButtons(); });
+$('clFill').addEventListener('change', () => { Cl.fill = $('clFill').checked; });
+$('clGo').addEventListener('click', clRun);
+$('clUndo').addEventListener('click', () => undo());
+
 function setCutTab(tab) {
   cutTab = tab;
   document.querySelectorAll('#cutTabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
@@ -2410,8 +2643,9 @@ function setCutTab(tab) {
   $('hwIntro').hidden = $('hwFoot').hidden = Hw.mode === 'lego'; $('lgIntro').hidden = $('lgFoot').hidden = Hw.mode !== 'lego';
   $('tabJoints').hidden = tab !== 'joints';
   $('tabHollow').hidden = tab !== 'hollow';
+  $('tabClothes').hidden = tab !== 'clothes';
   $('tabPrint').hidden = tab !== 'print';
-  $('cutActions').hidden = $('cutLegend').hidden = tab === 'crop' || tab === 'weapons' || hwOn() || tab === 'joints' || tab === 'hollow' || tab === 'print';
+  $('cutActions').hidden = $('cutLegend').hidden = tab === 'crop' || tab === 'weapons' || hwOn() || tab === 'joints' || tab === 'hollow' || tab === 'clothes' || tab === 'print';
   Th.group.visible = tab === 'print';
   if (tab === 'print') thRender();
   wGroup.visible = tab === 'weapons';
@@ -2426,8 +2660,8 @@ function setCutTab(tab) {
   if (tab === 'keys' || tab === 'planes') {
     if (S.geometry) { crop.min.copy(bodyBox().min); crop.max.copy(bodyBox().max); syncCropUI(); applyCropPreview(); }
     if (keysStale) resetKeys(); else { syncKeysUI(); refreshKeys(true); }
-  } else { clearKeysGroup(); setSeeThrough(hwOn() || tab === 'joints' || tab === 'hollow'); viewer.requestRender(); }
-  hoRender();
+  } else { clearKeysGroup(); setSeeThrough(hwOn() || tab === 'joints' || tab === 'hollow' || tab === 'clothes'); viewer.requestRender(); }
+  hoRender(); clRender();
 }
 document.querySelectorAll('#cutTabs button').forEach((b) => b.addEventListener('click', () => setCutTab(b.dataset.tab)));
 
@@ -2537,6 +2771,7 @@ const keyField = (id, prop, lo, hi) => $(id).addEventListener('input', (e) => {
   const k = selKey(), v = parseFloat(e.target.value);
   if (!k || !Number.isFinite(v)) return;
   k[prop] = Math.min(Math.max(v, lo), hi); K.manual = true;
+  if (k.style === 'clip' && prop !== 'u' && prop !== 'v') k.clipSize = 'custom';
   keysChanged();
 });
 keyField('kWidth', 'width', 2, 500); keyField('kLength', 'length', 2, 500); keyField('kDepth', 'depth', 0.5, 500);
@@ -2574,6 +2809,23 @@ $('kStyle').addEventListener('change', (e) => {
   const auto = !K.manual || !keys.length; // keys the app placed (or none at all) are placed again for the new shape, so a flat cut always has its pieces
   setFit(e.target.value === 'plug' ? { style: 'plug', wall: Math.max(K.wall, 3) } : { style: e.target.value }, true);
   if (auto) { K.manual = false; keysChanged(true); }
+});
+$('kClipSize').addEventListener('change', (e) => setFit({ clipSize: e.target.value }));
+$('kClipFor').addEventListener('change', (e) => setFit({ clipFor: e.target.value }));
+$('kClipGap').addEventListener('input', (e) => { const v = parseFloat(e.target.value); if (Number.isFinite(v)) setFit({ clipGap: Math.min(Math.max(v, 0), 1) }); });
+$('kClipGrip').addEventListener('input', (e) => { const v = parseFloat(e.target.value); setFit({ clipGrip: v > 0 ? v : 0 }); }); // empty = automatic
+$('kClipTurn').addEventListener('input', (e) => { const v = parseFloat(e.target.value); setFit({ turn: Number.isFinite(v) ? v : null }); });
+$('kClipTest').addEventListener('click', async () => {
+  const F = selKey()?.style === 'clip' ? selKey() : { ...keySizeFor(0, 'clip'), side: 'lower', fit: fitOf(K) };
+  busy('Making the fit test…');
+  await paint();
+  try {
+    const T = await geo.clipTest(keyOpts(), F), stl = async (s) => new Uint8Array(await geo.writeBinaryStl(s, 'Easy3D Key fit test').arrayBuffer());
+    const mat = F.fit.clipFor || 'fdm';
+    saveBlob(makeZip([{ name: 'resin/fit_test_blocks.stl', data: await stl(T.blocks) }, { name: `${CLIP_DIR[mat]}/fit_test_clips.stl`, data: await stl(geo.layClips(T.clips)) }]), 'clip_fit_test.zip');
+    toast(`Saved clip_fit_test.zip: two blocks and four clips. The dimples on the side count the gap: ${geo.CLIP_TEST_GAPS.map((g, i) => `${i + 1} = ${g} mm`).join(', ')}. Type the one that fits best in “Gap on each side”.`, false, 14000);
+  } catch (e) { console.error(e); toast('Could not make the fit test: ' + (e.message || e), true); }
+  finally { busy(false); }
 });
 $('kRodMode').addEventListener('change', (e) => setFit({ rodMode: e.target.value }));
 $('kReach').addEventListener('change', (e) => setFit({ edge: e.target.value }, true));
@@ -2765,6 +3017,7 @@ $('btnKeysApply').addEventListener('click', async () => {
     // Every plane works on the pieces the one before left, all in memory: the model only changes if every plane succeeds.
     let parts = geo.partSoups(f0).map((soup, i) => ({ soup, name: oldNames[i] || partName(i + 1), split: false, orig: i }));
     let gNow = f0, keyCount = 0, skipped = 0, uncutN = 0, planesUsed = 0, realKeys = 0, stuck = false;
+    const clips = [];
     for (let pi = 0; pi < planes.length; pi++) {
       const P = planes[pi];
       loadPlane(P);
@@ -2791,6 +3044,8 @@ $('btnKeysApply').addEventListener('click', async () => {
         await geo.getManifold();
         if (use.some((k) => k.style === 'plug' && geo.keySolid(keyOpts(), k).thin)) throw new Error(`${tag}a plug & socket piece is too thin once ${f1(K.wall)} mm of skin is kept around it, so the joint would be fragile. Make the skin smaller, move the plane to a thicker spot, or pick another key shape for that piece.`);
       }
+      if (use.some((k) => k.style === 'clip' && k.clipWall < 0.3)) throw new Error(`${tag}a clip’s socket would break through the surface. Pick a smaller clip, or move it to a thicker spot.`);
+      for (const k of use) if (k.style === 'clip') clips.push({ mat: k.clipFor, soup: geo.transformSoup(geo.keySolid(keyOpts(), k).clip, frame.Minv) });
       skipped += applyKeys.length - inModel.length;
       const o0 = keyOpts(), nUse = use.length, nIsl = sec.islands.length, nKeyed = new Set(use.map((k) => k.home ?? k.isl)).size, nReal = use.filter((k) => k.style !== 'flat').length;
       const count = () => { keyCount += nUse; realKeys += nReal; planesUsed++; uncutN += nIsl - nKeyed; };
@@ -2825,7 +3080,8 @@ $('btnKeysApply').addEventListener('click', async () => {
     const cutMesh = await heavy.weldParts(parts.map((p) => p.soup));
     pushUndo(snap);
     // Short names: every piece the app named itself (or that was just cut) becomes Part_<number>; names you typed stay.
-    const used = new Set(parts.filter((p) => !p.split && !isAutoName(p.name)).map((p) => p.name));
+    // Hidden parts keep their names, so those numbers are taken too.
+    const used = new Set([...parts.filter((p) => !p.split && !isAutoName(p.name)).map((p) => p.name), ...S.hidden.map((h) => h.name)]);
     const names = parts.map((p, i) => {
       if (!p.split && !isAutoName(p.name)) return p.name;
       let k = i + 1, nm = partName(k, parts.length);
@@ -2833,12 +3089,14 @@ $('btnKeysApply').addEventListener('click', async () => {
       used.add(nm);
       return nm;
     });
+    const taken = new Set([...names, ...S.hidden.map((h) => h.name)]);
+    S.hidden = [...S.hidden, ...clips.map((c) => { let i = 1, nm; while (taken.has(nm = `clip_${c.mat}_${String(i).padStart(2, '0')}`)) i++; taken.add(nm); return { name: nm, soup: c.soup }; })]; // hidden, so later cuts leave them alone
     installGeometry(cutMesh);
     S.partNames = names;
     transformAll(new THREE.Matrix4(), true); // re-seat on the bed; all parts move together
     updateInfo(true);
     viewer.frame();
-    toast(`Cut done${planesUsed > 1 ? ` with ${planesUsed} planes` : ''}: the model is now ${names.length} parts (${names.join(', ')}) ${realKeys ? `with ${realKeys} key${realKeys === 1 ? '' : 's'}` : 'with flat cuts, no keys'}${skipped ? ` (${skipped} outside the model skipped)` : ''}${uncutN ? `. ${uncutN} section${uncutN === 1 ? '' : 's'} left uncut (unticked, or no key)` : ''}. You can keep cutting: move the plane, place more keys and cut again.${stuck ? ' ⚠ A hidden joint seems to catch on the way out, so check that it slides in before you print: tilt the plane towards the direction it should slide, or make the pocket less deep.' : ''}`, stuck, 10000);
+    toast(`Cut done${planesUsed > 1 ? ` with ${planesUsed} planes` : ''}: the model is now ${names.length} parts (${names.join(', ')}) ${realKeys ? `with ${realKeys} key${realKeys === 1 ? '' : 's'}` : 'with flat cuts, no keys'}${skipped ? ` (${skipped} outside the model skipped)` : ''}${uncutN ? `. ${uncutN} section${uncutN === 1 ? '' : 's'} left uncut (unticked, or no key)` : ''}. ${clips.length ? `The ${clips.length === 1 ? 'clip is' : `${clips.length} clips are`} in the Parts box, hidden, and in the export. ` : ''}You can keep cutting: move the plane, place more keys and cut again.${stuck ? ' ⚠ A hidden joint seems to catch on the way out, so check that it slides in before you print: tilt the plane towards the direction it should slide, or make the pocket less deep.' : ''}`, stuck, 10000);
   } catch (e) {
     console.error(e);
     planes = mine.planes; loadPlane(mine.P); refreshKeys(true); // put the planes back as they were
@@ -4501,7 +4759,7 @@ const jtLoad = () => { if (!Jt.wasm) geo.getManifold().then((w) => { Jt.wasm = w
 /** Ball size that makes the joint about as wide as the limb (room = middle of the limb to its nearest side). */
 function jtAutoBall(h) {
   const room = h.room.min, gap = h.gap;
-  if (h.style === 'slide') { // the biggest whose round body stays inside the limb; a glued-in one leaves a wall round its pocket
+  if (h.style === 'slide' || joint.screwless(h)) { // the biggest whose round body stays inside the limb; a glued-in one leaves a wall round its pocket
     let b = 3;
     while (b < 60 && joint.jointDims({ ...h, ball: b + 0.5 }).Ro <= room * (h.merge === 'both' ? 0.92 : 0.75)) b += 0.5;
     return b;
@@ -4599,14 +4857,37 @@ function jtSetScrew(h, X) {
 /** Tail lengths that stay inside the limb (unless typed in). */
 function jtTails(h) {
   const D = joint.jointDims(h);
-  const fit = (depth) => Math.max(1.5, Math.min(D.tailMax, (depth ?? D.tailMax + D.tailStart + 1) - D.tailStart - 1));
-  if (!h.tailAset) h.tailA = Math.round(fit(h.depthA) * 2) / 2;
-  if (!h.tailBset) h.tailB = Math.round(fit(h.depthB) * 2) / 2;
+  const fit = (depth, start) => Math.max(1.5, Math.min(D.tailMax, (depth ?? D.tailMax + start + 1) - start - 1));
+  if (!h.tailAset) h.tailA = Math.round(fit(h.depthA, D.tailStartA ?? D.tailStart) * 2) / 2;
+  if (!h.tailBset) h.tailB = Math.round(fit(h.depthB, D.tailStart) * 2) / 2;
 }
 /** The plain description joint.js works from. */
 function jtSpec(h) {
-  const { C, C0, A, A0, tp, tq, angA, angB, part, room, depthA, depthB, wx, wy, id, tailAset, tailBset, sized, ...rest } = h;
+  const { outKey, C, C0, A, A0, tp, tq, angA, angB, part, room, depthA, depthB, wx, wy, id, tailAset, tailBset, sized, ...rest } = h;
   return { ...rest, pose: jtPose(h), M: Array.from(jtMitreFrame(h).elements) };
+}
+/**
+ * How far it is from the joint out through the side of the limb, along the screw each way: headOut and nutOut, the depth the
+ * holes to the screw's ends get unless one is typed in. Measured round the hole's edge too, so a slanting side is cleared.
+ */
+function jtOut(h) {
+  const X = jtScrewDir(h), D = joint.jointDims(h), key = [S.geometry.uuid, ...h.C.toArray(), ...X.toArray(), D.bore].join();
+  if (h.outKey === key) return;
+  h.outKey = key;
+  const [a, b] = across(X), printed = !!D.printed;
+  const out = (d) => {
+    let far = null;
+    for (let i = 0; i < 9; i++) {
+      const ang = (i * Math.PI) / 4, o = h.C.clone();
+      if (i) o.addScaledVector(a, Math.cos(ang) * D.bore).addScaledVector(b, Math.sin(ang) * D.bore);
+      const c = castFrom(o, d);
+      if (c?.inside) far = Math.max(far ?? 0, c.dist);
+    }
+    return far == null ? null : Math.ceil((far + 1) * 2) / 2;
+  };
+  h.headOut = out(X);
+  h.nutSide = out(X.clone().negate());
+  h.nutOut = printed ? 0 : h.nutSide; // a printed pin goes in from its head side; the other end is glued and stays closed
 }
 /** Measure the limb at C: nearest and furthest side across it, and how far it goes on each way along it. */
 function jtMeasure(h) {
@@ -4690,7 +4971,7 @@ function pickMatchAt(hit) {
     if (h.sized === jtSizeKey(h)) jtAutoSize(h); // not sized by hand: fit it to the limb, not to the corner
   }
   jtTails(h); jtChanged();
-  toast(off < 2 ? 'Those limbs are in one line, so the joint stays straight.' : `Joint ${Jt.items.indexOf(h) + 1} now follows both limbs: they meet at ${Math.round(180 - off)}°, with the ${h.kind === 'hinge' ? 'bolt' : 'screw'} straight across the bend.${moved > 0.5 ? ` It moved ${f1(moved)} mm onto the corner.` : ''} Fine-tune each end below if you need to, then press Cut.`, false, 8000);
+  toast(off < 2 ? 'Those limbs are in one line, so the joint stays straight.' : `Joint ${Jt.items.indexOf(h) + 1} now follows both limbs: they meet at ${Math.round(180 - off)}°, with the ${h.kind === 'hinge' ? 'bolt' : joint.screwless(h) ? 'halves’ line' : joint.onRod(h) ? 'rod' : 'screw'} straight across the bend.${moved > 0.5 ? ` It moved ${f1(moved)} mm onto the corner.` : ''} Fine-tune each end below if you need to, then press Cut.`, false, 8000);
 }
 
 function pickJointAt(e) {
@@ -4720,13 +5001,14 @@ function pickJointAt(e) {
   if (!h.room) { toast('That spot isn’t inside a limb. Click the middle of an arm or a leg.', true, 6000); h.room = { min: 4, max: 6 }; }
   jtAutoSize(h);
   h.reach = Math.round((h.room.max + 1.5) * 2) / 2;
+  h.headReach = h.nutReach = null; // out through the side of the limb, until typed in
   h.tailAset = h.tailBset = false;
   jtTails(h);
   jtChanged();
   const D = joint.jointDims(h);
   if (h.shape === 'tube') toast(`Tube hinge ${Jt.items.indexOf(h) + 1}: ${f1(h.knuckle)} mm across, ${D.printed ? D.screw : `${D.screw} bolt`}, nut and head on the outside. Blue = fork, orange = tongue. Turn it (Bolt turned) so the bolt runs across the way the limb should bend, then press Cut.`, false, 8000);
   else if (h.kind === 'hinge') toast(`Hinge ${Jt.items.indexOf(h) + 1}: ${f1(h.knuckle)} mm knuckles, ${f1(h.width)} mm wide, ${D.screw} bolt. Blue = fork, orange = tongue. The hinge bends about the bolt: turn it (Bolt turned) so it runs across the way the limb should bend, then press Cut.`, false, 8000);
-  else toast(`Ball joint ${Jt.items.indexOf(h) + 1}: ${f1(h.ball)} mm ball, ${D.screw} screw. Blue = socket, orange = ball${h.merge === 'both' ? ', both part of their limbs' : ''}. Turn the screw so it runs across the way the limb bends, then press Cut.`, false, 7000);
+  else toast(`Ball joint ${Jt.items.indexOf(h) + 1}: ${f1(h.ball)} mm ball, ${D.screw}${D.S ? ' screw' : ''}. Blue = socket, orange = ball${h.merge === 'both' ? ', both part of their limbs' : ''}${D.screwless ? ', green = the two halves you glue in' : ''}. ${D.ring ? 'It tilts the same every way, so just press Cut.' : `Turn the ${D.screwless ? 'halves so they sit' : D.rod ? 'rod so it runs' : 'screw so it runs'} across the way the limb bends, then press Cut.`}`, false, 7000);
 }
 
 function drawJoints() {
@@ -4734,7 +5016,7 @@ function drawJoints() {
   if (cutTab === 'joints' && S.geometry) setSeeThrough(true);
   if (!S.geometry || !Jt.items.length) { viewer.requestRender(); return; }
   if (!Jt.wasm) { jtLoad(); return; }
-  const cols = { socket: 0x4f7dff, cap: 0x3ecf6e, washer: 0x3ecf6e, ball: 0xff8a3d, fork: 0x4f7dff, tongue: 0xff8a3d, bolt: 0x9aa3ad, pin: 0xffd166 };
+  const cols = { socket: 0x4f7dff, cap: 0x3ecf6e, washer: 0x3ecf6e, clamp1: 0x3ecf6e, clamp2: 0xa6dd4f, ball: 0xff8a3d, fork: 0x4f7dff, tongue: 0xff8a3d, bolt: 0x9aa3ad, pin: 0xffd166 };
   const seen = new Set();
   for (const h of Jt.items) {
     const spec = jtSpec(h), key = JSON.stringify(spec);
@@ -4757,6 +5039,9 @@ function drawJoints() {
   viewer.requestRender();
 }
 
+/** How thick a hinge's knuckles are. */
+const jtWallsTxt = (D) => (D.K.n === 2 ? `${D.tube ? 'side walls' : 'walls'} ${f1(D.o)} mm, middle ${f1(D.ct)} mm`
+  : `fork’s outer walls ${f1(D.o)} mm, inner ${f1(D.K.inner)} mm; tongue’s knuckles ${f1(D.ct)} mm each`);
 function syncJtUI() {
   const ul = $('jtList');
   ul.innerHTML = '';
@@ -4773,7 +5058,11 @@ function syncJtUI() {
   });
   const h = jtSel();
   $('jtProps').hidden = !h;
-  $('jtBallHint').textContent = (h && jtKind(h) === 'ball' ? h.style : Jt.last.ball.style || 'slide') === 'slide'
+  const like = h && jtKind(h) === 'ball' ? h : { ...joint.jointDefaults('ball'), ...Jt.last.ball };
+  $('jtBallHint').textContent = joint.screwless(like)
+    ? 'Blue = the socket, orange = the ball, green = the two halves (always printed on their own), pink = what is cut out of the limbs. To put it together: close the two halves round the ball, push them into the pocket without glue and try how it moves. The pocket narrows, so further in is stiffer; if it is too stiff, sand the halves’ outsides a little. Then put a little super glue on the outside of the halves only, away from the ball, push them in and keep the ball moving while it sets.'
+    : joint.onRod(like) ? 'Blue = the socket, orange = the ball, grey = the metal rod (not printed), pink = what is cut out of the limbs. To put it together: slide the ball into the socket and push the rod through from the side. Put a drop of super glue on each end of the rod, in the socket’s walls, and keep it off the ball in the middle so that stays loose. If you set a piece to Separate, glue its round tail into its pocket first.'
+    : like.style === 'slide'
     ? 'Blue = the socket, orange = the ball, grey = the screw and nut (not printed), pink = what is cut out of the limbs. To put it together: slide the ball into the socket, push the screw through from the side, put the nut on the other end and tighten a little at a time until the joint holds a pose. If you set a piece to Separate, glue its round tail into its pocket first.'
     : 'Blue = the socket, green = the second cup or washer, orange = the ball, pink = what is cut out of the limbs. To put it together: drop the nut in its hex pocket, set the ball in the cup, put the second cup or washer on, push the screw through and turn it a little. Glue the tail of any piece set to Separate into its pocket, then tighten the screw through the hole in the side until the joint holds a pose.';
   const hinge = h?.kind === 'hinge';
@@ -4786,9 +5075,9 @@ function syncJtUI() {
     const [nA, nB] = hinge ? ['fork', 'tongue'] : ['socket', 'ball'];
     for (const [v, t] of [['A', `Merge ${nA} into its limb`], ['B', `Merge ${nB} into its limb`]]) $('jtMerge').querySelector(`[value="${v}"]`).textContent = t;
     $('jtMerge').value = h.merge || 'none';
-    $('jtMergeLabel').title = `Separate: every piece prints on its own and its tail is glued into a pocket in the limb. Merge: the ${nA} and/or the ${nB} comes out as part of its limb, with no pocket cut for its tail, so thin limbs keep more of their wall and there are fewer loose pieces to sort.${hinge ? '' : ' A merged socket also keeps the limb round its cup, so thin armour at the joint isn’t cut loose.'} ${hinge ? 'The bolt or pin stays loose.' : h.style === 'slide' ? 'Only the screw and nut stay loose.' : 'Only the second cup or the washer stays loose.'}`;
+    $('jtMergeLabel').title = `Separate: every piece prints on its own and its tail is glued into a pocket in the limb. Merge: the ${nA} and/or the ${nB} comes out as part of its limb, with no pocket cut for its tail, so thin limbs keep more of their wall and there are fewer loose pieces to sort.${hinge ? '' : ' A merged socket also keeps the limb round its cup, so thin armour at the joint isn’t cut loose.'} ${hinge ? 'The bolt or pin stays loose.' : joint.screwless(h) ? 'The two halves always stay loose.' : joint.onRod(h) ? 'Only the metal rod stays loose.' : h.style === 'slide' ? 'Only the screw and nut stay loose.' : 'Only the second cup or the washer stays loose.'}`;
     $('jtHead').value = h.head;
-    const auto = tube ? joint.tubeScrew(h.knuckle, h.mid, h.split, h.head) : hinge ? joint.hingeScrew(h.knuckle, h.head) : joint.autoScrew(h.ball, h.style);
+    const auto = tube ? joint.tubeScrew(h.knuckle, h.mid, h.split, h.head, h.forkN) : hinge ? joint.autoHingeScrew(h) : joint.autoScrew(h.ball, h.style);
     const list = hinge ? Object.keys(joint.SCREWS) : ['M1', 'M2', 'M3', 'M4', 'M5'];
     $('jtScrew').innerHTML = `<option value="auto">Auto (${auto})</option>` + list.map((k) => `<option value="${k}">${k}</option>`).join('');
     $('jtScrew').value = list.includes(h.screw) ? h.screw : 'auto';
@@ -4796,12 +5085,23 @@ function syncJtUI() {
     $('jtKnuckleLabel').title = tube ? 'How thick the round hinge is. About as thick as the limb looks neatest: the nut and bolt head then sit on the outside.' : 'How thick the round knuckles are, across the way the hinge bends. The leaves, tails and pockets follow it.';
     $('jtScrewLabel').title = tube ? 'Auto picks the biggest screw that leaves a good wall either side of the slot. The nut and head sit outside, on small flats.' : hinge ? 'Auto picks the biggest screw whose nut and head fit inside the knuckle, from M1 up to M10.' : h.style === 'slide' ? 'Auto picks the biggest screw that leaves enough of the ball for the socket to grip.' : 'Auto picks the screw for the ball size: M1 under 7 mm, M2 to 10, M3 to 14, M4 to 18, M5 above.';
     const printed = hinge && h.pin === 'printed';
-    $('jtHeadLabel').hidden = $('jtScrewLabel').hidden = $('jtNutRow').hidden = printed;
+    const rod = !hinge && joint.onRod(h), bare = !hinge && joint.screwless(h);
+    $('jtHeadLabel').hidden = $('jtScrewLabel').hidden = $('jtNutRow').hidden = printed || rod || bare;
+    $('jtFlipRow').hidden = $('jtHoleRow').hidden = $('jtHoleTxt').hidden = bare;
+    if (rod) $('jtFlipRow').hidden = true;
+    $('jtSnugLabel').hidden = !bare;
+    if (!hinge) {
+      $('jtHoldLabel').hidden = h.style !== 'slide'; $('jtHold').value = rod ? 'rod' : 'bolt';
+      $('jtWallRow').hidden = h.style !== 'slide' && !bare; $('jtRodLabel').hidden = !rod; $('jtFlareLabel').hidden = bare;
+      set('jtRodD', h.rodD > 0 ? h.rodD : ''); $('jtRodD').placeholder = `auto (${joint.autoRod(h.ball)})`;
+      set('jtWall', h.wall > 0 ? h.wall : ''); $('jtWall').placeholder = `auto (${f1(joint.jointDims({ ...h, wall: 0 }).wall ?? 0)})`;
+      set('jtSnug', h.snug ?? 0.02);
+    }
     $('jtPinRows').hidden = !printed;
-    $('jtScrewKey').textContent = printed ? 'Pin' : 'Screw';
+    $('jtScrewKey').textContent = printed ? 'Pin' : rod ? 'Rod' : bare ? 'No screw' : 'Screw';
     if (hinge) {
-      $('jtPin').value = h.pin || 'bolt'; set('jtMid', h.mid ?? 38);
-      set('jtPinD', h.pinD > 0 ? h.pinD : ''); $('jtPinD').placeholder = `auto (${tube ? joint.tubePin(h.knuckle, h.mid, h.split) : joint.autoPin(h.knuckle)})`; set('jtPinFit', h.pinFit ?? 0.1);
+      $('jtPin').value = h.pin || 'bolt'; $('jtForkN').value = h.forkN || 2; set('jtMid', h.mid ?? 38);
+      set('jtPinD', h.pinD > 0 ? h.pinD : ''); $('jtPinD').placeholder = `auto (${tube ? joint.tubePin(h.knuckle, h.mid, h.split, h.forkN) : joint.autoPin(h.knuckle)})`; set('jtPinFit', h.pinFit ?? 0.1);
       set('jtKnuckle', f1(h.knuckle)); set('jtWidth', f1(h.width)); set('jtBendF', h.bendF); set('jtBendB', h.bendB);
       const Y = new THREE.Vector3();
       jtMitreFrame(h).extractBasis(new THREE.Vector3(), Y, new THREE.Vector3());
@@ -4811,13 +5111,13 @@ function syncJtUI() {
     } else { set('jtBall', f1(h.ball)); set('jtFlare', h.flare); set('jtBend', h.bend); }
     $('jtTailALabel').textContent = hinge ? 'Fork tail (mm)' : 'Socket tail (mm)';
     $('jtTailBLabel').textContent = hinge ? 'Tongue tail (mm)' : 'Ball tail (mm)';
-    $('jtTurnLabel').textContent = hinge ? 'Bolt turned (°)' : 'Screw turned (°)';
-    $('jtTurnRow').title = hinge ? 'Turn the bolt around the limb. The hinge bends about the bolt, so point it across the way the limb should bend (for a knee: left–right).' : 'Turn the screw around the limb. 0° points it left–right (or front–back for a limb that runs left–right). The ball turns freely about the screw, so point it across the way the limb bends most.';
+    $('jtTurnLabel').textContent = hinge ? 'Bolt turned (°)' : rod ? 'Rod turned (°)' : bare ? 'Halves turned (°)' : 'Screw turned (°)';
+    $('jtTurnRow').title = hinge ? 'Turn the bolt around the limb. The hinge bends about the bolt, so point it across the way the limb should bend (for a knee: left–right).' : bare ? 'Turn the two halves around the limb. With an open front the ball swings freely between them, so put them either side of the way the limb bends most.' : 'Turn the screw or rod around the limb. 0° points it left–right (or front–back for a limb that runs left–right). The ball turns freely about it, so point it across the way the limb bends most.';
     $('jtGapLabel').firstElementChild.textContent = hinge ? 'Round the knuckles' : 'Ball in cup';
-    $('jtGapLabel').title = hinge ? 'Round each knuckle and between a knuckle and the other leaf, so the hinge swings freely.' : 'Between the ball and the cups. Small, because the screw pulls the cups onto the ball.';
+    $('jtGapLabel').title = hinge ? 'Round each knuckle and between a knuckle and the other leaf, so the hinge swings freely.' : bare ? 'Between the ball and the two halves. 0 lets them touch the ball, which holds a pose; raise it if the ball is too stiff.' : 'Between the ball and the cups. Small, because the screw pulls the cups onto the ball.';
     $('jtSplitLabel').hidden = !hinge && h.style === 'slide';
-    $('jtSplitLabel').firstElementChild.textContent = hinge ? 'Between knuckles' : 'Between cups';
-    $('jtSplitLabel').title = hinge ? 'Between the middle knuckle and the outer ones, along the bolt, so tightening the bolt clamps them and holds a pose.' : 'Between the two cups (or the cup and the washer), so tightening the screw closes them on the ball';
+    $('jtSplitLabel').firstElementChild.textContent = hinge ? 'Between knuckles' : bare ? 'Between the halves' : 'Between cups';
+    $('jtSplitLabel').title = hinge ? 'Between the middle knuckle and the outer ones, along the bolt, so tightening the bolt clamps them and holds a pose.' : bare ? 'Between the two halves, so they can close on the ball.' : 'Between the two cups (or the cup and the washer), so tightening the screw closes them on the ball';
     $('jtSwap').textContent = hinge ? 'Swap fork and tongue' : 'Swap ball and socket';
     $('jtSwap').title = hinge ? 'Put the fork on the other limb and the tongue on this one' : 'Put the ball on the other limb and the cups on this one';
     set('jtTailA', f1(h.tailA)); set('jtTailB', f1(h.tailB));
@@ -4841,8 +5141,9 @@ function syncJtUI() {
     const pose = jtPose(h), bent = Math.round(Math.abs(pose));
     $('jtPoseSum').textContent = bent ? `limbs meet at ${180 - bent}°` : 'straight';
     $('jtPoseBack').disabled = !h.angA && !h.angB;
-    const can = hinge ? joint.hingeBend({ ...h, pose }) : { F: h.bend, B: h.bend };
-    if (!hinge) can[pose >= 0 ? 'F' : 'B'] = Math.max(0, Math.min(h.bend, joint.BALL_FOLD - bent));
+    const most = D.bend ?? h.bend; // (a ring's rim can stop the neck before the limbs meet)
+    const can = hinge ? joint.hingeBend({ ...h, pose }) : { F: most, B: most };
+    if (!hinge) can[pose >= 0 ? 'F' : 'B'] = Math.max(0, Math.min(most, joint.BALL_FOLD - bent));
     const [more, back] = pose >= 0 ? [can.F, can.B] : [can.B, can.F];
     const backBox = hinge ? $(pose >= 0 ? 'jtBendBLabel' : 'jtBendFLabel').textContent.replace(' (°)', '') : 'Bend';
     $('jtPoseTxt').hidden = !bent;
@@ -4850,17 +5151,30 @@ function syncJtUI() {
     const off = h.C.distanceTo(h.C0), lean = Math.hypot(h.tp, h.tq);
     $('jtPosSum').textContent = (off < 0.005 ? 'where you clicked' : `${off.toFixed(2)} mm from the click`) + (lean > 0.05 ? ` · tilted` : '');
     set('jtGap', h.gap); set('jtSplit', h.split); set('jtFit', h.fit); set('jtReach', f1(h.reach));
+    const ends = rod ? ['Hole for the rod', 'Hole on its other side'] : printed ? ['Hole to slide the pin in', 'Hole at the pin’s far end'] : h.head === 'grub' ? ['Hole to the first nut', 'Hole to the second nut'] : [hinge ? 'Hole to the bolt head' : 'Hole to the screw head', 'Hole to the nut'];
+    for (const [end, i, auto] of [['Head', 0, h.headOut], ['Nut', 1, h.nutOut]]) {
+      const v = h[end === 'Head' ? 'headReach' : 'nutReach'];
+      $(`jt${end}ReachLabel`).firstElementChild.textContent = ends[i];
+      $(`jt${end}ReachLabel`).title = (printed && i ? 'Normally closed, because this end of the pin is glued. Type a depth to open a small hole there, to push the pin back out.'
+        : `A narrow hole (${(2 * D.bore).toFixed(1)} mm across) through the limb, so you can get ${printed ? 'the pin' : rod ? 'the rod' : 'the nut and the screw'} in when the joint sits deep inside.`) + ' It doesn’t change the limb cut. Leave it empty to go just out through the side of the limb, or type how far it goes from the middle of the joint.';
+      set(`jt${end}Reach`, v ?? ''); $(`jt${end}Reach`).placeholder = auto ? `auto (${f1(auto)})` : printed && i ? 'closed' : 'auto';
+    }
+    const short = [[h.headReach, h.headOut, printed ? 'pin' : rod ? 'rod' : h.head === 'grub' ? 'first nut' : 'head'], ...(printed ? [] : [[h.nutReach, h.nutOut, rod ? 'rod’s other end' : h.head === 'grub' ? 'second nut' : 'nut']])].filter(([v, out]) => v != null && out != null && v < out - 1);
+    $('jtHoleTxt').textContent = short.length ? short.map(([, out, nm]) => `The hole to the ${nm} stops inside the limb, so you can’t reach it from the outside there. It needs about ${f1(out)} mm.`).join(' ') : `The hole${printed ? ' is' : 's are'} ${(2 * D.bore).toFixed(1)} mm across, just enough for ${printed ? 'the pin and its head' : rod ? 'the rod' : `the ${D.screw} nut and head`}.`;
+    $('jtHoleTxt').classList.toggle('warn', short.length > 0);
     const headTxt = { button: 'button head', cap: 'cap head', grub: hinge ? 'grub screw or threaded rod (no head)' : 'grub screw (no head)' }[h.head];
-    $('jtScrewTxt').textContent = D.printed ? `printed, ${f1(D.pd)} mm across, ${f1(D.len)} mm long, round head ${f1(2 * D.headR - 0.3)} mm across` : `${D.screw} ${headTxt}, ${f1(D.len)} mm long (${f1(D.grip)} to ${f1(D.lenMax)} mm works)`;
-    if (!D.printed) $('jtNutTxt').textContent = `${h.head === 'grub' ? '2 × ' : ''}${D.screw} hex nut (${D.S.nut.s} mm across the flats)`;
+    $('jtScrewTxt').textContent = bare ? `two printed halves, glued in · ${D.ring ? `the neck tilts up to ${Math.round(D.tilt)}° every way` : `swings freely between the halves, ${Math.round(D.tilt)}° towards them`}${h.bend > most + 0.5 ? '' : ` (the limbs stop it at ${Math.round(most)}°: see Bend)`}`
+      : rod ? `${D.rod} mm metal rod, ${f1(D.len)} mm long: glue it in both walls, loose in the ball` : D.printed ? `printed, ${f1(D.pd)} mm across, ${f1(D.len)} mm long, round head ${f1(2 * D.headR - 0.3)} mm across` : `${D.screw} ${headTxt}, ${f1(D.len)} mm long (${f1(D.grip)} to ${f1(D.lenMax)} mm works)`;
+    if (!hinge && h.style === 'slide' && !rod && ['M1', 'M2', 'M3'].includes(D.screw)) $('jtScrewTxt').textContent += ' · small screws can crack rigid resin: a glued rod is safer';
+    if (D.S) $('jtNutTxt').textContent = `${h.head === 'grub' ? '2 × ' : ''}${D.screw} hex nut (${D.S.nut.s} mm across the flats)`;
     const lt = $('jtLimbTxt');
     if (tube) {
       const n = Math.min(h.wx ?? Infinity, h.wy ?? Infinity), deep = h.wx != null ? h.wx - D.xf : 0;
-      lt.textContent = `${h.wy != null ? f1(2 * h.wy) : '?'} mm thick, ${h.wx != null ? f1(2 * h.wx) : '?'} mm along the bolt; the tube is ${f1(D.W)} mm · side walls ${f1(D.o)} mm, middle ${f1(D.c)} mm`
+      lt.textContent = `${h.wy != null ? f1(2 * h.wy) : '?'} mm thick, ${h.wx != null ? f1(2 * h.wx) : '?'} mm along the bolt; the tube is ${f1(D.W)} mm · ${jtWallsTxt(D)}`
         + (D.r > n + 0.2 ? ' (thicker than the limb, so it shows)' : '')
-        + (deep > 3 ? ` · the nut and head sit ${f1(deep)} mm down a hole here: use a bigger tube to bring them to the outside` : '')
+        + (deep > 3 ? ` · ${D.printed ? 'the pin’s head sits' : 'the nut and head sit'} ${f1(deep)} mm down ${D.printed ? 'its hole' : 'their holes'} here (see Cut reach); a bigger tube brings ${D.printed ? 'it' : 'them'} to the outside` : '')
         + (D.weak ? ` · thin side walls: use a bigger tube, a lower middle part % or a smaller ${D.printed ? 'pin' : 'screw'}` : '');
-      lt.className = D.weak || D.r > n + 0.2 || deep > 3 ? 'warn' : 'ok';
+      lt.className = D.weak || D.r > n + 0.2 ? 'warn' : 'ok';
       if (D.tooBig) { lt.textContent = `${D.printed ? `A ${f1(D.pd)} mm pin` : `An ${D.screw} screw`} is too big for this tube: use a bigger tube, a lower middle part % or a smaller ${D.printed ? 'pin' : 'screw'}`; lt.className = 'bad'; }
     } else if (hinge) {
       const thick = h.wy, wide = h.wx;
@@ -4868,7 +5182,7 @@ function syncJtUI() {
       lt.textContent = `${thick != null ? f1(2 * thick) : '?'} mm thick, ${wide != null ? f1(2 * wide) : '?'} mm along the bolt; the hinge needs ${f1(2 * D.Rsw)} × ${f1(D.W)} mm`
         + (pokes ? ' (its room pokes out the front and back)' : '') + (longer ? ' (wider than the limb)' : '');
       lt.className = pokes || longer || D.weak ? 'warn' : 'ok';
-      lt.textContent += ` · walls ${f1(D.o)} mm, middle ${f1(D.c)} mm`;
+      lt.textContent += ` · ${jtWallsTxt(D)}`;
       if (D.printed) {
         if (D.weak) lt.textContent += ' · thin wall behind the pin head: make it wider, lower the middle part % or use a smaller pin';
         if (D.wallR) { lt.textContent = `A ${f1(D.pd)} mm pin’s head doesn’t fit in a ${f1(h.knuckle)} mm knuckle: use a smaller pin or bigger knuckles`; lt.className = 'bad'; }
@@ -4879,12 +5193,17 @@ function syncJtUI() {
         else if (D.wallX) { lt.textContent = `The outer walls are too thin for an ${D.screw} nut and head: make the hinge wider, lower the middle part % or pick a smaller screw`; lt.className = 'bad'; }
       }
     } else if (h.room) {
-      const wide = (D.slide ? D.Ro : D.Rs) > h.room.min + 0.2;
-      lt.textContent = `${f1(h.room.min * 2)} to ${f1(h.room.max * 2)} mm across; joint ${f1((D.slide ? D.Ro : D.Rs) * 2)} mm${wide ? ' (pokes out the sides)' : ''}`;
+      const half = D.slide || D.screwless ? D.Ro : D.Rs, wide = half > h.room.min + 0.2;
+      lt.textContent = `${f1(h.room.min * 2)} to ${f1(h.room.max * 2)} mm across; joint ${f1(half * 2)} mm${wide ? ' (pokes out the sides)' : ''}`;
       lt.className = wide ? 'warn' : D.weak ? 'warn' : 'ok';
-      if (D.weak) lt.textContent += ' · hole through the ball is big: less tilt or a smaller screw';
-      if (D.tooBig) { lt.textContent = `An ${D.screw} screw is too big for this ball: pick a smaller screw or a bigger ball`; lt.className = 'bad'; }
+      if (D.weak) lt.textContent += ' · hole through the ball is big: less tilt or a ' + (rod ? 'thinner rod' : 'smaller screw');
+      if (D.tooBig) { lt.textContent = rod ? `A ${D.rod} mm rod is too big for this ball: use a thinner rod or a bigger ball` : `An ${D.screw} screw is too big for this ball: pick a smaller screw or a bigger ball`; lt.className = 'bad'; }
     } else { lt.textContent = '–'; lt.className = ''; }
+  }
+  if (hinge) {
+    const D = joint.jointDims(h), lt = $('jtLimbTxt');
+    if (D.thin && !D.wallR) { lt.textContent = `Too many knuckles for this size: the thinnest would be ${f1(Math.max(0, D.K.thinnest))} mm. Use fewer knuckles, a ${tube ? 'bigger tube' : 'wider hinge'} or a smaller ${D.printed ? 'pin' : 'screw'}`; lt.className = 'bad'; }
+    else if (D.slim && !D.tooBig) { lt.textContent += ` · the thinnest knuckle is only ${f1(D.K.thinnest)} mm: use fewer knuckles or a ${tube ? 'bigger tube' : 'wider hinge'}`; lt.className = 'warn'; }
   }
   $('jtAdd').classList.toggle('active', Jt.picking === 'add' && Jt.addKind === 'ball');
   $('jtAddHinge').classList.toggle('active', Jt.picking === 'add' && Jt.addKind === 'hinge');
@@ -4894,7 +5213,7 @@ function syncJtUI() {
   $('jtCut').disabled = !S.geometry || !Jt.items.length || Jt.items.some((x) => joint.jointDims(x).tooBig);
   $('jtCut').textContent = Jt.items.length > 1 ? `Cut the ${Jt.items.length} joints` : 'Cut the joint';
 }
-const jtChanged = () => { syncJtUI(); drawJoints(); jtGizSync(); };
+const jtChanged = () => { if (S.geometry && S.mesh) Jt.items.forEach(jtOut); syncJtUI(); drawJoints(); jtGizSync(); };
 function jtReset() { Jt.items = []; Jt.sel = null; if (Jt.picking) setJtPick(null); jtChanged(); }
 function jtTransform(M) {
   for (const h of Jt.items) {
@@ -4946,7 +5265,7 @@ $('jtSwap').addEventListener('click', () => {
   jtTails(h); jtChanged();
 });
 /** Change the selected joint, and keep the setting for the next one. */
-const JT_KEEP = ['style', 'head', 'screw', 'flare', 'bend', 'bendF', 'bendB', 'gap', 'split', 'fit', 'pin', 'mid', 'pinD', 'pinFit', 'merge'];
+const JT_KEEP = ['style', 'head', 'screw', 'flare', 'bend', 'bendF', 'bendB', 'gap', 'split', 'fit', 'pin', 'mid', 'pinD', 'pinFit', 'merge', 'forkN', 'hold', 'rodD', 'wall', 'snug'];
 function jtSet(props) {
   const h = jtSel();
   if (!h) return;
@@ -4966,6 +5285,10 @@ jtNum('jtMid', 'mid', 15, 80); jtNum('jtPinFit', 'pinFit', 0, 1);
 $('jtPin').addEventListener('change', (e) => jtSet({ pin: e.target.value }));
 $('jtPinD').addEventListener('input', (e) => { const v = parseFloat(e.target.value); jtSet({ pinD: Number.isFinite(v) ? Math.min(Math.max(v, 1), 30) : 0 }); });
 jtNum('jtGap', 'gap', 0, 1); jtNum('jtSplit', 'split', 0.05, 1); jtNum('jtFit', 'fit', 0, 1); jtNum('jtReach', 'reach', 1, 500);
+for (const [id, prop] of [['jtHeadReach', 'headReach'], ['jtNutReach', 'nutReach']]) $(id).addEventListener('input', (e) => { // empty = automatic
+  const v = parseFloat(e.target.value);
+  jtSet({ [prop]: Number.isFinite(v) ? Math.min(Math.max(v, 0), 500) : null });
+});
 /** A change that needs another size: fit the joint to its limb again, unless it was sized by hand. */
 const jtSetFit = (props) => {
   const h = jtSel(); if (!h) return;
@@ -4974,15 +5297,25 @@ const jtSetFit = (props) => {
   if (auto) jtAutoSize(h);
   jtSet(props);
 };
-$('jtStyle').addEventListener('change', (e) => jtSetFit({ style: e.target.value }));
+$('jtStyle').addEventListener('change', (e) => { // (a gap typed in stays, unless the new style needs its own: glued halves touch the ball)
+  const h = jtSel(), style = e.target.value;
+  jtSetFit({ style, ...(h && h.gap === joint.styleGap(h.style) ? { gap: joint.styleGap(style) } : {}) });
+});
+$('jtHold').addEventListener('change', (e) => jtSetFit({ hold: e.target.value }));
+for (const [id, prop, lo, hi] of [['jtRodD', 'rodD', 0.3, 12], ['jtWall', 'wall', 0.6, 15]]) $(id).addEventListener('input', (e) => { // empty = automatic
+  const v = parseFloat(e.target.value);
+  jtSetFit({ [prop]: Number.isFinite(v) ? Math.min(Math.max(v, lo), hi) : 0 });
+});
+jtNum('jtSnug', 'snug', 0, 0.3);
 $('jtMerge').addEventListener('change', (e) => jtSetFit({ merge: e.target.value }));
+$('jtForkN').addEventListener('change', (e) => jtSetFit({ forkN: +e.target.value }));
 $('jtHead').addEventListener('change', (e) => jtSet({ head: e.target.value }));
 $('jtScrew').addEventListener('change', (e) => jtSet({ screw: e.target.value }));
 $('jtFlip').addEventListener('change', (e) => {
   const h = jtSel(), flip = e.target.value === '1';
   if (!h || h.flip === flip) return;
   // turning the screw end for end turns the frame's y round: keep each limb's angle and bend on the side it was
-  jtSet({ flip, angA: -(h.angA || 0), angB: -(h.angB || 0), ...(h.kind === 'hinge' ? { bendF: h.bendB, bendB: h.bendF } : {}) });
+  jtSet({ flip, headReach: h.nutReach, nutReach: h.headReach, angA: -(h.angA || 0), angB: -(h.angB || 0), ...(h.kind === 'hinge' ? { bendF: h.bendB, bendB: h.bendF } : {}) });
 });
 $('jtUndo').addEventListener('click', () => undo());
 // Fine-tune position: type a number, drag the slider (±JT_SPAN mm around the clicked spot), or − / + by the chosen step
@@ -5105,7 +5438,7 @@ async function cutJointsNow() {
     busy('Building the model…');
     await paint();
     await rebuildFromParts([...res.parts, ...res.pieces.map((p) => p.soup)], [...res.names, ...pieceNames]);
-    const shop = specs.map((J, j) => { const D = joint.jointDims(J); if (D.printed) return `Joint ${n0 + j} (${J.shape === 'tube' ? 'tube hinge' : 'hinge'}): printed ${f1(D.pd)} mm pin (joint${n0 + j}_pin), glue its tip into the far wall${jtMergedTxt(J)}`; return `Joint ${n0 + j}${J.shape === 'tube' ? ' (tube hinge)' : J.kind === 'hinge' ? ' (hinge)' : ''}: ${D.screw} ${J.head === 'grub' ? 'grub screw' : J.head + ' head'} ${f1(D.len)} mm + ${J.head === 'grub' ? '2 nuts' : 'nut'}${jtMergedTxt(J)}`; });
+    const shop = specs.map((J, j) => { const D = joint.jointDims(J); if (D.printed) return `Joint ${n0 + j} (${J.shape === 'tube' ? 'tube hinge' : 'hinge'}): printed ${f1(D.pd)} mm pin (joint${n0 + j}_pin), glue its tip into the far wall${jtMergedTxt(J)}`; if (D.screwless) return `Joint ${n0 + j}: no screw. Close joint${n0 + j}_clamp1 and _clamp2 round the ball and glue them into the socket${jtMergedTxt(J)}`; if (D.rod) return `Joint ${n0 + j}: ${D.rod} mm metal rod, ${f1(D.len)} mm long, glued at both ends${jtMergedTxt(J)}`; return `Joint ${n0 + j}${J.shape === 'tube' ? ' (tube hinge)' : J.kind === 'hinge' ? ' (hinge)' : ''}: ${D.screw} ${J.head === 'grub' ? 'grub screw' : J.head + ' head'} ${f1(D.len)} mm + ${J.head === 'grub' ? '2 nuts' : 'nut'}${jtMergedTxt(J)}`; });
     Jt.items = []; Jt.sel = null;
     jtChanged();
     toast(`Cut ${specs.length === 1 ? 'the joint' : specs.length + ' joints'}. ${res.pieces.length ? 'The pieces are parts of their own now (top right).' : 'Each joint is part of its limbs, so there are no loose pieces to print.'}\n${shop.join('\n')}${res.notes.length ? '\n⚠ ' + res.notes.join('\n⚠ ') : ''}`, res.notes.length > 0, 14000);
@@ -5168,6 +5501,7 @@ window.addEventListener('pointerup', (e) => {
     }
     down = null; return;
   }
+  if (cutTab === 'clothes' && !placing && !drag) { if (wasClick && wrap.contains(e.target)) clClick(e); down = null; return; }
   if (cutTab === 'hollow' && !placing && !drag) { if (wasClick && wrap.contains(e.target)) hoClick(e); down = null; return; }
   if (keyDrag || keysActive()) { keyPointerUp(e, wasClick); down = null; return; }
   if (drag) {
@@ -5235,6 +5569,10 @@ function saveBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 
+// Clips are known by the name the app gave them (clip_fdm_01); a renamed one exports like any other part.
+const CLIP_DIR = { fdm: 'fdm', flex: 'flexible_resin', rigid: 'resin' };
+const clipMat = (name) => /^clip_(fdm|flex|rigid)_\d+$/.exec(name)?.[1];
+
 /** A model that was cut with keys: each part becomes its own STL, still positioned as it was, all packed in one ZIP. */
 async function exportParts() {
   const base = cleanBase(S.name);
@@ -5250,13 +5588,29 @@ async function exportParts() {
     const soups = geo.partSoups(S.geometry);
     const names = visNames();
     for (const h of S.hidden) { soups.push(h.soup); names.push(h.name); } // hidden parts are still part of the model
+    // clips go flat on one plate per material, in the folder of the printer they are for
+    const plates = [], dirs = names.some((n) => clipMat(n) || isClothes(n));
+    for (const mat of Object.keys(CLIP_DIR)) {
+      const mine = soups.filter((_, i) => clipMat(names[i]) === mat);
+      if (mine.length) plates.push({ mat, n: mine.length, soup: geo.layClips(mine) });
+    }
+    for (let i = soups.length - 1; i >= 0; i--) if (clipMat(names[i])) { soups.splice(i, 1); names.splice(i, 1); }
+    for (const p of plates) { soups.push(p.soup); names.push(`clips_${p.mat}`); }
     const files = [], lines = [], checks = await heavy.checkParts(soups);
+    const usedFiles = new Set(); // two files with one name in a ZIP: unzipping keeps only one of them (Mac and Windows ignore case)
+    const uniqueFile = (stem) => {
+      let f = `${stem}.stl`;
+      for (let k = 2; usedFiles.has(f.toLowerCase()); k++) f = `${stem}_${k}.stl`;
+      usedFiles.add(f.toLowerCase());
+      return f;
+    };
     for (let i = 0; i < soups.length; i++) {
-      const file = S.group ? `${names[i]}.stl` : `${base}_${names[i]}.stl`;
+      const plate = plates[i - (soups.length - plates.length)];
+      const file = uniqueFile((dirs ? `${plate ? CLIP_DIR[plate.mat] : isClothes(names[i]) ? 'fdm' : 'resin'}/` : '') + (S.group ? names[i] : `${base}_${names[i]}`));
       files.push({ name: file, data: new Uint8Array(await geo.writeBinaryStl(soups[i], 'Easy3D Key export').arrayBuffer()) });
       const sz = geo.soupBox(soups[i]).getSize(new THREE.Vector3());
       const chk = checks[i];
-      lines.push(`${file}: ${f1(sz.x)} × ${f1(sz.y)} × ${f1(sz.z)} mm · ${chk.watertight ? 'watertight ✓' : (chk.open + chk.nonManifold) + ' problem edges'}`);
+      lines.push(`${file}${plate ? ` (${plate.n} clip${plate.n === 1 ? '' : 's'})` : ''}: ${f1(sz.x)} × ${f1(sz.y)} × ${f1(sz.z)} mm · ${chk.watertight ? 'watertight ✓' : (chk.open + chk.nonManifold) + ' problem edges'}`);
     }
     busy('Zipping…');
     const zip = makeZip(files);

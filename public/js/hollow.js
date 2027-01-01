@@ -30,12 +30,9 @@ export function takeOut(soup, counts) {
   return spaces.length ? { solid: join(keep), spaces } : { solid: soup, spaces };
 }
 
-/** Distance to the surface (minus = outside) on a regular grid, exact up to `reach` inside. */
-function distanceGrid(soup, h, reach) {
-  const bb = soupBox(soup), pad = 2;
-  const o = [bb.min.x - pad * h, bb.min.y - pad * h, bb.min.z - pad * h];
-  const n = [bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z].map((s) => Math.ceil(s / h) + 2 * pad + 1);
-  const [nx, ny, nz] = n, sy = nx, sz = nx * ny, N = nx * ny * nz, nt = soup.length / 9;
+/** Which points of a regular grid (origin o, n points each way, h apart) are inside a closed surface: 1 or 0. */
+export function insideGrid(soup, o, n, h) {
+  const [nx, ny, nz] = n, N = nx * ny * nz, nt = soup.length / 9;
   // inside or outside: along every line of the grid, count the surfaces going in and out
   const inside = new Uint8Array(N), rows = new Map();
   for (let t = 0; t < nt; t++) {
@@ -64,6 +61,16 @@ function distanceGrid(soup, h, reach) {
       if (i1 >= i0) inside.fill(1, r * nx + i0, r * nx + i1 + 1);
     }
   }
+  return inside;
+}
+
+/** Distance to the surface (minus = outside) on a regular grid, exact up to `reach` inside. */
+function distanceGrid(soup, h, reach) {
+  const bb = soupBox(soup), pad = 2;
+  const o = [bb.min.x - pad * h, bb.min.y - pad * h, bb.min.z - pad * h];
+  const n = [bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z].map((s) => Math.ceil(s / h) + 2 * pad + 1);
+  const [nx, ny, nz] = n, sy = nx, sz = nx * ny, N = nx * ny * nz, nt = soup.length / 9;
+  const inside = insideGrid(soup, o, n, h);
   // exact distance next to the surface, then outward to the neighbours, nearest first
   const d = new Float32Array(N).fill(reach), near = new Int32Array(N).fill(-1), seen = new Int32Array(N).fill(-1);
   const step = h / 4, buckets = Array.from({ length: Math.ceil(reach / step) + 2 }, () => []);
@@ -139,7 +146,7 @@ function valueAt(G, x, y, z) {
 
 /** The surface where the grid reads `level`, around everything above it. Six tetrahedra per cell, so it always closes. */
 const TETS = [[1, 2, 4], [1, 4, 2], [2, 1, 4], [2, 4, 1], [4, 1, 2], [4, 2, 1]].map(([a, b, c], i) => ({ c: [0, a, a + b, a + b + c], even: [true, false, false, true, true, false][i] }));
-function surfaceOf(wasm, G, level) {
+export function surfaceOf(wasm, G, level) {
   const { d, o, h, n: [nx, ny, nz] } = G, sz = nx * ny;
   const off = [0, 1, nx, nx + 1, sz, sz + 1, sz + nx, sz + nx + 1];
   const made = new Map(), pos = [], tri = [], base = new Int32Array(4);
@@ -185,7 +192,7 @@ function surfaceOf(wasm, G, level) {
 }
 
 /** Calls fn(x, y, z) for points spread over the triangles, no more than about `gap` apart. */
-function spread(soup, gap, fn) {
+export function spread(soup, gap, fn) {
   for (let q = 0; q < soup.length; q += 9) {
     const ax = soup[q], ay = soup[q + 1], az = soup[q + 2], ux = soup[q + 3] - ax, uy = soup[q + 4] - ay, uz = soup[q + 5] - az, vx = soup[q + 6] - ax, vy = soup[q + 7] - ay, vz = soup[q + 8] - az;
     const m = Math.max(1, Math.ceil(Math.max(Math.hypot(ux, uy, uz), Math.hypot(vx, vy, vz), Math.hypot(ux - vx, uy - vy, uz - vz)) / gap));
@@ -196,6 +203,12 @@ function spread(soup, gap, fn) {
 
 /** Search tree over a soup. Long thin triangles make it very slow, so they are cut up first (same surface). */
 function bvhOf(soup, edge) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(cutUp(soup, edge), 3));
+  return new MeshBVH(g);
+}
+/** The same surface with no triangle edge longer than `edge`. */
+export function cutUp(soup, edge) {
   const out = [], lim = edge * edge, todo = [];
   for (let q = 0; q < soup.length; q += 9) {
     todo.push(soup.subarray(q, q + 9));
@@ -208,9 +221,7 @@ function bvhOf(soup, edge) {
       todo.push([t[a], t[a + 1], t[a + 2], ...m, t[c], t[c + 1], t[c + 2]], [...m, t[b], t[b + 1], t[b + 2], t[c], t[c + 1], t[c + 2]]);
     }
   }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(out), 3));
-  return new MeshBVH(g);
+  return new Float32Array(out);
 }
 /** Points spread over a soup, one per small cell, so a very detailed model isn't checked a hundred times in one place. */
 function pointsOn(soup, gap) {
