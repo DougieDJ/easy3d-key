@@ -48,8 +48,6 @@ export const autoRod = (ball) => [...RODS].reverse().find((d) => d / 2 + 0.1 <= 
 export const screwless = (J) => J.kind !== 'hinge' && (J.style === 'ring' || J.style === 'clamp');
 /** Does this ball turn on a glued rod? (Joints made before rods existed have no `hold`: they keep their screw.) */
 export const onRod = (J) => J.kind !== 'hinge' && J.style === 'slide' && J.hold === 'rod';
-/** The ball's gap that suits a style: glued halves have no screw to close them, so they are made to touch the ball. */
-export const styleGap = (style) => (style === 'ring' || style === 'clamp' ? 0 : 0.1);
 const LENGTHS = [2, 2.5, 3, 4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 22, 25, 30, 35, 40, 45, 50];
 
 /** Default settings of a new joint (sizes in mm, angles in degrees). */
@@ -59,11 +57,12 @@ export const JOINT_DEFAULTS = {
                     // 'ring' / 'clamp' = no screw: two halves glued round the ball (see screwlessDims)
   hold: 'rod',      // slide-in only: 'rod' = a metal rod glued into the socket's walls; 'bolt' = the screw and nut
   rodD: 0,          // rod across (mm); 0 = sized to the ball
-  wall: 0,          // the socket's outer wall (mm); 0 = sized to the ball (slide-in and screwless)
+  wall: 0,          // the socket's outer wall (mm); 0 = sized to the ball (slide-in and ring)
+  clasp: 0,         // screwless: how thick the two halves are round the ball, in % of the ball across; 0 = automatic (see claspOf)
   snug: 0.02,       // screwless: the two halves in their tapered pocket, each side
   screw: 'auto',    // 'auto' | 'M1'..'M5'
   head: 'button',   // 'button' | 'cap' | 'grub' (headless: a nut on both ends)
-  gap: 0.1,         // ball to cup
+  gap: 0.1,         // ball to cup, all round (tried in print on a screwless one: 0 was too tight)
   split: 0.3,       // between the two cups (or cup and washer), so tightening closes them on the ball
   fit: 0.15,        // tail to its pocket in the limb (room for glue)
   clear: 0.3,       // joint to the limb around it
@@ -299,6 +298,11 @@ function rodDims(J, R, Ri, tc) {
 
 /** The halves' taper: pushed into the pocket they close on the ball. sink = how much further in than drawn they can go. */
 const WEDGE = Math.tan((8 * Math.PI) / 180), SINK = 0.25;
+/** How thick the halves of a screwless joint are round the ball (mm). Automatic: a fixed share of the ball from 10 mm up, and a growing one below that, where thin resin is brittle. */
+function claspOf(J) {
+  const small = Math.max(0, 10 - J.ball), pct = J.clasp > 0 ? J.clasp : J.style === 'ring' ? 10 + 5 * small : 15 + 4 * small;
+  return Math.max(0.5, (pct / 100) * J.ball);
+}
 /**
  * A ball joint with no screw: two halves close round the ball and are glued into the socket's limb. x = across the two halves.
  * 'ring': half shells that fill a round cup. The ball tilts the same every way (tilt), until its neck meets the rim at z = h.
@@ -309,18 +313,20 @@ const WEDGE = Math.tan((8 * Math.PI) / 180), SINK = 0.25;
  * Ro = the socket's outer radius, rn = the ball's neck, LaA = where the socket's tail starts.
  */
 function screwlessDims(J) {
+  const th = claspOf(J);
   const R = J.ball / 2, Ri = R + J.gap, wall = J.wall > 0 ? J.wall : Math.max(1.2, 0.3 * R), rn = 0.48 * R, deg = 180 / Math.PI;
-  const D = { kind: 'ball', screwless: true, ring: J.style === 'ring', R, Ri, wall, rn, screw: 'no screw', bore: 0.1, weak: false, tooBig: false };
+  const D = { kind: 'ball', screwless: true, ring: J.style === 'ring', R, Ri, wall, clasp: th, rn, screw: 'no screw', bore: 0.1, weak: false, tooBig: false };
   if (D.ring) {
-    D.h = Math.max(0.3 * R, Math.sqrt(0.4 * R)); // past the ball's middle by enough of a lip (0.2 mm) to hold a tiny ball in
-    D.d = Ri + Math.max(1, 0.2 * R);
-    D.zb = Ri + Math.max(0.6, 0.1 * R); // the shells' flat bottom
+    D.h = Math.max(0.3 * R, Math.sqrt(Ri * Ri - R * R + 0.4 * R)); // past the ball's middle by enough of a lip (0.2 mm) to hold a tiny ball, or one with much room, in
+    D.d = Ri + th;
+    D.zb = Ri + Math.max(0.6, 0.5 * th); // the shells' flat bottom
     D.Ro = Math.hypot(D.d + wall, D.h);
     D.tilt = (Math.acos(Math.min(1, D.h / Ri)) - Math.asin(Math.min(1, rn / Ri))) * deg;
   } else {
-    D.lean = 22; D.o = 0.588 * R;
+    D.lean = 22;
+    D.o = Math.min(0.588 * R, Ri * Math.cos(Math.acos((0.88 * R) / Ri) + (D.lean * Math.PI) / 180)); // with much room round the ball the cups reach further round, so it can't slip out at the front
     D.px = 0.92 * R; D.py = 0.52 * R;
-    D.Rc = Ri + wall; // the cups' outside
+    D.Rc = Ri + th; // the cups' outside
     D.Ro = Math.max(D.Rc, Math.hypot(D.px, D.py) + Math.max(0.8, 0.2 * R));
     D.zp = D.Rc + Math.max(2, 0.9 * R);
     D.tilt = Math.min(...[Ri, D.Rc].map((r) => 90 + D.lean - (Math.acos(D.o / r) + Math.asin(Math.min(1, rn / r))) * deg));

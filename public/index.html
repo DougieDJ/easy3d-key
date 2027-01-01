@@ -587,7 +587,11 @@
           </div>
           <div class="row2" data-k="ball" id="jtWallRow">
             <label id="jtRodLabel" title="How thick your rod, wire or drill bit is. The hole in the socket is 0.1 mm wider, for glue, and the one in the ball 0.2 mm, so it turns. Leave empty to size it to the ball.">Rod across (mm) <input type="number" id="jtRodD" step="0.1" min="0.3" max="12" placeholder="auto"></label>
-            <label title="How thick the socket's outer wall is round the ball. Thicker is stronger in rigid resin, but the ball gets smaller to fit the same limb. Leave empty to size it to the ball.">Outer wall (mm) <input type="number" id="jtWall" step="0.1" min="0.6" max="15" placeholder="auto"></label>
+            <label id="jtWallLabel" title="How thick the socket's outer wall is round the ball. Thicker is stronger in rigid resin, but the ball gets smaller to fit the same limb. Leave empty to size it to the ball.">Outer wall (mm) <input type="number" id="jtWall" step="0.1" min="0.6" max="15" placeholder="auto"></label>
+          </div>
+          <div class="row2" data-k="ball">
+            <label id="jtSpaceLabel">Space round the ball (mm) <input type="number" id="jtSpace" step="0.01" min="0.01" max="1"></label>
+            <label id="jtClaspLabel" title="How thick the two claspers (the printed halves round the ball) are, as a percentage of the ball. Raise it for stronger claspers at any size. Automatic already makes them thicker on balls under 10 mm, which would be brittle otherwise. Thicker claspers make the joint wider, so the ball gets a little smaller to fit the same limb. Leave empty for automatic.">Claspers (% of ball) <input type="number" id="jtClasp" step="1" min="5" max="60" placeholder="auto"></label>
           </div>
           <div class="row2" data-k="ball">
             <label id="jtFlareLabel" title="How far the ball tilts sideways on the screw or rod, each way. More tilt needs a wider hole through the ball.">Side tilt (± °) <input type="number" id="jtFlare" step="1" min="0" max="35"></label>
@@ -669,7 +673,7 @@
           <details class="fold" id="jtFitBox">
             <summary>Fit <span class="hint">gaps in mm</span></summary>
             <div class="row2">
-              <label id="jtGapLabel" title="Between the ball and the cups. Small, because the screw pulls the cups onto the ball."><span>Ball in cup</span> <input type="number" id="jtGap" step="0.05" min="0" max="1"></label>
+              <label id="jtGapLabel" title="Round each knuckle and between a knuckle and the other leaf, so the hinge swings freely.">Round the knuckles <input type="number" id="jtGap" step="0.05" min="0" max="1"></label>
               <label id="jtSplitLabel" title="Between the two cups (or the cup and the washer), so tightening the screw closes them on the ball"><span>Between cups</span> <input type="number" id="jtSplit" step="0.05" min="0.05" max="1"></label>
             </div>
             <div class="row2">

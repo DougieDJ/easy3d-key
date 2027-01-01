@@ -5092,10 +5092,12 @@ function syncJtUI() {
     $('jtSnugLabel').hidden = !bare;
     if (!hinge) {
       $('jtHoldLabel').hidden = h.style !== 'slide'; $('jtHold').value = rod ? 'rod' : 'bolt';
-      $('jtWallRow').hidden = h.style !== 'slide' && !bare; $('jtRodLabel').hidden = !rod; $('jtFlareLabel').hidden = bare;
+      $('jtWallRow').hidden = h.style !== 'slide' && h.style !== 'ring'; $('jtClaspLabel').hidden = !bare; $('jtRodLabel').hidden = !rod; $('jtFlareLabel').hidden = bare;
       set('jtRodD', h.rodD > 0 ? h.rodD : ''); $('jtRodD').placeholder = `auto (${joint.autoRod(h.ball)})`;
       set('jtWall', h.wall > 0 ? h.wall : ''); $('jtWall').placeholder = `auto (${f1(joint.jointDims({ ...h, wall: 0 }).wall ?? 0)})`;
       set('jtSnug', h.snug ?? 0.02);
+      set('jtClasp', h.clasp > 0 ? h.clasp : '');
+      if (bare) $('jtClasp').placeholder = `auto (${Math.round((100 * joint.jointDims({ ...h, clasp: 0 }).clasp) / h.ball)})`;
     }
     $('jtPinRows').hidden = !printed;
     $('jtScrewKey').textContent = printed ? 'Pin' : rod ? 'Rod' : bare ? 'No screw' : 'Screw';
@@ -5113,8 +5115,9 @@ function syncJtUI() {
     $('jtTailBLabel').textContent = hinge ? 'Tongue tail (mm)' : 'Ball tail (mm)';
     $('jtTurnLabel').textContent = hinge ? 'Bolt turned (°)' : rod ? 'Rod turned (°)' : bare ? 'Halves turned (°)' : 'Screw turned (°)';
     $('jtTurnRow').title = hinge ? 'Turn the bolt around the limb. The hinge bends about the bolt, so point it across the way the limb should bend (for a knee: left–right).' : bare ? 'Turn the two halves around the limb. With an open front the ball swings freely between them, so put them either side of the way the limb bends most.' : 'Turn the screw or rod around the limb. 0° points it left–right (or front–back for a limb that runs left–right). The ball turns freely about it, so point it across the way the limb bends most.';
-    $('jtGapLabel').firstElementChild.textContent = hinge ? 'Round the knuckles' : 'Ball in cup';
-    $('jtGapLabel').title = hinge ? 'Round each knuckle and between a knuckle and the other leaf, so the hinge swings freely.' : bare ? 'Between the ball and the two halves. 0 lets them touch the ball, which holds a pose; raise it if the ball is too stiff.' : 'Between the ball and the cups. Small, because the screw pulls the cups onto the ball.';
+    $('jtGapLabel').hidden = !hinge; // (a ball's is further up: Space round the ball)
+    $('jtSpaceLabel').title = (bare ? 'The gap between the ball and the two halves that hold it, all round. Smaller is stiffer, bigger is looser. 0.1 moves freely in resin; if the ball is too tight, raise it a little.'
+      : rod ? 'The gap between the ball and its socket, all round. Smaller is stiffer, bigger is looser.' : 'The gap between the ball and the cups, all round. Small, because the screw pulls the cups onto the ball.') + ' From 0.01 to 1 mm.';
     $('jtSplitLabel').hidden = !hinge && h.style === 'slide';
     $('jtSplitLabel').firstElementChild.textContent = hinge ? 'Between knuckles' : bare ? 'Between the halves' : 'Between cups';
     $('jtSplitLabel').title = hinge ? 'Between the middle knuckle and the outer ones, along the bolt, so tightening the bolt clamps them and holds a pose.' : bare ? 'Between the two halves, so they can close on the ball.' : 'Between the two cups (or the cup and the washer), so tightening the screw closes them on the ball';
@@ -5150,7 +5153,7 @@ function syncJtUI() {
     $('jtPoseTxt').textContent = `From this pose it folds ${Math.round(more)}° further and opens ${Math.round(back)}°. ` + (back + 0.5 >= bent ? 'It can go fully straight.' : bent <= (hinge ? 115 : 80) ? `To let it go fully straight, set “${backBox}” to ${bent}.` : 'It can’t go fully straight.');
     const off = h.C.distanceTo(h.C0), lean = Math.hypot(h.tp, h.tq);
     $('jtPosSum').textContent = (off < 0.005 ? 'where you clicked' : `${off.toFixed(2)} mm from the click`) + (lean > 0.05 ? ` · tilted` : '');
-    set('jtGap', h.gap); set('jtSplit', h.split); set('jtFit', h.fit); set('jtReach', f1(h.reach));
+    set('jtGap', h.gap); set('jtSpace', h.gap); set('jtSplit', h.split); set('jtFit', h.fit); set('jtReach', f1(h.reach));
     const ends = rod ? ['Hole for the rod', 'Hole on its other side'] : printed ? ['Hole to slide the pin in', 'Hole at the pin’s far end'] : h.head === 'grub' ? ['Hole to the first nut', 'Hole to the second nut'] : [hinge ? 'Hole to the bolt head' : 'Hole to the screw head', 'Hole to the nut'];
     for (const [end, i, auto] of [['Head', 0, h.headOut], ['Nut', 1, h.nutOut]]) {
       const v = h[end === 'Head' ? 'headReach' : 'nutReach'];
@@ -5163,7 +5166,7 @@ function syncJtUI() {
     $('jtHoleTxt').textContent = short.length ? short.map(([, out, nm]) => `The hole to the ${nm} stops inside the limb, so you can’t reach it from the outside there. It needs about ${f1(out)} mm.`).join(' ') : `The hole${printed ? ' is' : 's are'} ${(2 * D.bore).toFixed(1)} mm across, just enough for ${printed ? 'the pin and its head' : rod ? 'the rod' : `the ${D.screw} nut and head`}.`;
     $('jtHoleTxt').classList.toggle('warn', short.length > 0);
     const headTxt = { button: 'button head', cap: 'cap head', grub: hinge ? 'grub screw or threaded rod (no head)' : 'grub screw (no head)' }[h.head];
-    $('jtScrewTxt').textContent = bare ? `two printed halves, glued in · ${D.ring ? `the neck tilts up to ${Math.round(D.tilt)}° every way` : `swings freely between the halves, ${Math.round(D.tilt)}° towards them`}${h.bend > most + 0.5 ? '' : ` (the limbs stop it at ${Math.round(most)}°: see Bend)`}`
+    $('jtScrewTxt').textContent = bare ? `two printed claspers, ${f1(D.clasp)} mm thick, glued in · ${D.ring ? `the neck tilts up to ${Math.round(D.tilt)}° every way` : `swings freely between the halves, ${Math.round(D.tilt)}° towards them`}${h.bend > most + 0.5 ? '' : ` (the limbs stop it at ${Math.round(most)}°: see Bend)`}`
       : rod ? `${D.rod} mm metal rod, ${f1(D.len)} mm long: glue it in both walls, loose in the ball` : D.printed ? `printed, ${f1(D.pd)} mm across, ${f1(D.len)} mm long, round head ${f1(2 * D.headR - 0.3)} mm across` : `${D.screw} ${headTxt}, ${f1(D.len)} mm long (${f1(D.grip)} to ${f1(D.lenMax)} mm works)`;
     if (!hinge && h.style === 'slide' && !rod && ['M1', 'M2', 'M3'].includes(D.screw)) $('jtScrewTxt').textContent += ' · small screws can crack rigid resin: a glued rod is safer';
     if (D.S) $('jtNutTxt').textContent = `${h.head === 'grub' ? '2 × ' : ''}${D.screw} hex nut (${D.S.nut.s} mm across the flats)`;
@@ -5265,7 +5268,7 @@ $('jtSwap').addEventListener('click', () => {
   jtTails(h); jtChanged();
 });
 /** Change the selected joint, and keep the setting for the next one. */
-const JT_KEEP = ['style', 'head', 'screw', 'flare', 'bend', 'bendF', 'bendB', 'gap', 'split', 'fit', 'pin', 'mid', 'pinD', 'pinFit', 'merge', 'forkN', 'hold', 'rodD', 'wall', 'snug'];
+const JT_KEEP = ['style', 'head', 'screw', 'flare', 'bend', 'bendF', 'bendB', 'gap', 'split', 'fit', 'pin', 'mid', 'pinD', 'pinFit', 'merge', 'forkN', 'hold', 'rodD', 'wall', 'clasp', 'snug'];
 function jtSet(props) {
   const h = jtSel();
   if (!h) return;
@@ -5297,12 +5300,10 @@ const jtSetFit = (props) => {
   if (auto) jtAutoSize(h);
   jtSet(props);
 };
-$('jtStyle').addEventListener('change', (e) => { // (a gap typed in stays, unless the new style needs its own: glued halves touch the ball)
-  const h = jtSel(), style = e.target.value;
-  jtSetFit({ style, ...(h && h.gap === joint.styleGap(h.style) ? { gap: joint.styleGap(style) } : {}) });
-});
+$('jtStyle').addEventListener('change', (e) => jtSetFit({ style: e.target.value }));
+$('jtSpace').addEventListener('input', (e) => { const v = parseFloat(e.target.value); if (Number.isFinite(v)) jtSetFit({ gap: Math.min(Math.max(v, 0.01), 1) }); });
 $('jtHold').addEventListener('change', (e) => jtSetFit({ hold: e.target.value }));
-for (const [id, prop, lo, hi] of [['jtRodD', 'rodD', 0.3, 12], ['jtWall', 'wall', 0.6, 15]]) $(id).addEventListener('input', (e) => { // empty = automatic
+for (const [id, prop, lo, hi] of [['jtRodD', 'rodD', 0.3, 12], ['jtWall', 'wall', 0.6, 15], ['jtClasp', 'clasp', 5, 60]]) $(id).addEventListener('input', (e) => { // empty = automatic
   const v = parseFloat(e.target.value);
   jtSetFit({ [prop]: Number.isFinite(v) ? Math.min(Math.max(v, lo), hi) : 0 });
 });
